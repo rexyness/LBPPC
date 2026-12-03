@@ -41,7 +41,7 @@ Sources, pinned:
 
 - It is loaded with `FontDataOwnedByAtlas = false`, so the embedded bytes are used in place and not copied (`imgui.h:3616`, `imgui_draw.cpp:3752-3755`).
 - Its `GlyphRanges` are Default plus Cyrillic plus the overlay's own UI strings. Under ImGui 1.92 those ranges no longer limit anything (section 6).
-- **On Windows only, for zh, ja or ko overlay text, Windows CJK fonts are merged into it.** The code (`bbport_overlay.cpp:3484-3495`) merges each of `msyh.ttc`, `YuGothM.ttc`, `msgothic.ttc` and `malgun.ttf` that exists under `%WINDIR%\Fonts`. It keys on the overlay's language (`Fsr41Ui::Language()`, list at `gpu/shim/bbport_fsr41_ui.h:12`), not the game's.
+- **In the Windows build only, for zh, ja or ko overlay text, CJK fonts from `%WINDIR%\Fonts` are merged into it.** That covers the Windows exe under Proton and Wine too. The code (`bbport_overlay.cpp:3484-3495`) merges each of `msyh.ttc`, `YuGothM.ttc`, `msgothic.ttc` and `malgun.ttf` that exists. It keys on the overlay's language (`Fsr41Ui::Language()`, list at `gpu/shim/bbport_fsr41_ui.h:12`), not the game's.
 
 **The overlay also embeds LittleBigPlanet 3 PC's menu fonts** (`gpu/shim/lbp3_ui_style.cpp:6-31`, `gpu/CMakeLists.txt:302-306`). `Lbp3Ui::LoadFonts` adds them right after DejaVu (`bbport_overlay.cpp:3496-3498`, `lbp3_ui_style.cpp:101-123`).
 
@@ -73,7 +73,7 @@ These are generated from `runtime/src/ui/osk_tables.inc` by parsing every `KEY*`
 |---|---|
 | Latin lower (`:26-87`) | `1-0 q w e r t y u i o p a s d f g h j k l ' z x c v b n m , . ?` |
 | Latin upper (`:89-150`) | `1-0 Q-P A-L " Z-M - _ /` |
-| Symbols 1 (`:152-209`) | `! ? " ' # % ( ) () / - _ , . : ; * + = & < > @ [ ] [] { } {} \ \| ^ `` ` `` $ € ´ ‘ ’` |
+| Symbols 1 (`:152-209`) | `` ! ? " ' # % ( ) () / - _ , . : ; * + = & < > @ [ ] [] { } {} \ \| ^ ` $ € ´ ‘ ’ `` |
 | Symbols 2 (`:211-268`) | `‚ “ ” „ ~ ¡ ¡! ¿ ¿? ‹ › « » ° ª º × ÷ ¤ ¢ ¥ £ ₩ § ¦ µ ¬ ¹ ² ³ ¼ ½ ¾ № ·` |
 | Specials 1 (`:270-342`) | `à á â ã ä å ą æ ç ć è é ê ë ę ğ ì í î ï ı ł ñ ń ò ó ô õ ö ø œ ś ş š ß ù ú û ü ý ÿ ź ż ž ð þ` |
 | Specials 1 upper (`:344-416`) | `À Á Â Ã Ä Å Ą Æ Ç Ć È É Ê Ë Ę Ğ Ì Í Î Ï İ Ł Ñ Ń Ò Ó Ô Õ Ö Ø Œ Ś Ş Š ß Ù Ú Û Ü Ý Ÿ Ź Ż Ž Ð Þ` |
@@ -85,7 +85,7 @@ These are generated from `runtime/src/ui/osk_tables.inc` by parsing every `KEY*`
 
 | Block | Count | Non-ASCII members |
 |---|---:|---|
-| Latin-1 Supplement | 87 | ¡–¿ (21 signs: ¡ ¢ £ ¤ ¥ ¦ § ª « ¬ ° ² ³ ´ µ · ¹ º » ¼–¿), À–ÿ |
+| Latin-1 Supplement | 87 | 23 signs (¡ ¢ £ ¤ ¥ ¦ § ª « ¬ ° ² ³ ´ µ · ¹ º » ¼ ½ ¾ ¿) and all 64 of À–ÿ (× and ÷ included) |
 | Latin Extended-A | 29 | Ą ą Ć ć Ę ę Ğ ğ İ ı Ł ł Ń ń Œ œ Ś ś Ş ş Š š Ÿ Ź ź Ż ż Ž ž |
 | General Punctuation | 8 | ‘ ’ ‚ “ ” „ ‹ › |
 | Currency Symbols | 2 | ₩ € |
@@ -162,7 +162,7 @@ A label too wide for its key is shrunk to fit (`:845-849`), so that key gets a s
 
 **On the open set (2c), the in-repo fonts differ:**
 
-- **DejaVu Sans** has 5,918 mapped code points. On Windows it also gets the CJK merge above, but only when the overlay's language is zh, ja or ko.
+- **DejaVu Sans** has 5,918 mapped code points. In the Windows build it also gets the CJK merge above, but only when the overlay's language is zh, ja or ko. Going by the code path and the font lists in section 4 (not run): Windows can merge up to four files, Proton two (`msgothic.ttc`, `malgun.ttf`), and plain Wine none.
 - **Inter** has 2,852: Latin, Cyrillic and Greek. Tabler's icons are merged in at load (Private Use Area, `lbp3_ui_style.cpp:110-115`), but nothing is merged in for CJK.
 - **The native Linux build** compiles no system-font code (`#ifdef _WIN32`, `bbport_overlay.cpp:3484`). It gets only the embedded fonts.
 
@@ -198,10 +198,10 @@ All five options draw the button shapes as primitives (2b), so none needs a symb
 | | Fonts (text / keys) | Covers the 225 | Added bytes | Licence | Same everywhere | Notes |
 |---|---|---|---:|---|---|---|
 | **A** | Inter Regular / Inter SemiBold | yes, measured | **0** (loaded at start, `lbp3_ui_style.cpp:101-123`) | SIL OFL 1.1, [LICENSE.txt](https://github.com/rsms/inter/blob/master/LICENSE.txt); notice already shipped | yes | The same two weights as lbp3-recompiled. It is today's text-box font under the default look. No CJK merge. `Lbp3Ui::Regular()` can be null (`bbport_overlay.cpp:1727-1735`), so the keyboard needs a DejaVu fallback. |
-| **B** | DejaVu Sans Book for both | yes, measured | **0** (atlas default) | Bitstream Vera + Arev, [licence page](https://dejavu-fonts.github.io/License.html); notice already shipped | yes, except the Windows-only CJK merge | One weight, so the keys lose lbp3-recompiled's semibold contrast. Wide letterforms. Gets the zh/ja/ko merge on Windows. |
+| **B** | DejaVu Sans Book for both | yes, measured | **0** (atlas default) | Bitstream Vera + Arev, [licence page](https://dejavu-fonts.github.io/License.html); notice already shipped | yes, except the CJK merge (Windows build only: up to 4 files on Windows, 2 under Proton, none under plain Wine or on the AppImage) | One weight, so the keys lose lbp3-recompiled's semibold contrast. Wide letterforms. |
 | **C** | DejaVu Sans Book / DejaVu Sans Bold | Book measured; Bold not measured | ≈0.70 MB (matplotlib's vendored copy is [704,128 B](https://github.com/matplotlib/matplotlib/tree/main/lib/matplotlib/mpl-data/fonts/ttf); the 2.37 file wasn't measured) | as B | as B | DejaVu has no semibold. The Bold is heavier than Segoe UI Semibold. |
 | **D** | Noto Sans Regular / Noto Sans SemiBold, static 2.015 | 1.04 copy measured (full); 2.015 not measured | 1,246,624 (hinted: [621,572 + 625,052](https://github.com/notofonts/notofonts.github.io/tree/main/fonts/NotoSans/hinted/ttf)) or 862,864 (unhinted: [431,364 + 431,500](https://github.com/notofonts/notofonts.github.io/tree/main/fonts/NotoSans/unhinted/ttf)) | SIL OFL 1.1, [OFL.txt](https://github.com/notofonts/latin-greek-cyrillic/blob/main/OFL.txt) (current releases; the 1.04 copy measured says Apache 2.0) | yes | shadPS4's own ImGui default font is Noto Sans Regular with Arabic, Thai, Symbols 2 and CJK merged in ([`font_stack.cpp` L132-L147](https://github.com/shadps4-emu/shadPS4/blob/e771049b94e75517dbb8504ed159b0dce81f33b6/src/imgui/renderer/font_stack.cpp#L132-L147), [`imgui_core.cpp` L94](https://github.com/shadps4-emu/shadPS4/blob/e771049b94e75517dbb8504ed159b0dce81f33b6/src/imgui/renderer/imgui_core.cpp#L94)). Its vertical metrics are closest to Segoe (below). |
-| **E** | Segoe UI / Segoe UI Semibold from `%WINDIR%\Fonts`, falling back to A or B | yes on Windows | 0 | Microsoft's; the file's licence text (name ID 13) limits it to the licence that came with Windows, so it can't be bundled | **no** | Looks like lbp3-recompiled on Windows only. Under Proton, Wine or the AppImage it is the fallback, so there are two looks to check. |
+| **E** | Segoe UI / Segoe UI Semibold from `%WINDIR%\Fonts`, falling back to A or B | yes on Windows | 0 | Microsoft's. The file's licence text (`name` ID 13, Segoe UI 5.62) allows use under the terms of the product it came with, embedding in content, and printing, and says "Any other use is prohibited." So it can't be shipped in LBPPC's package | **no** | Looks like lbp3-recompiled on Windows only. Under Proton, Wine or the AppImage it is the fallback, so there are two looks to check. |
 
 **Changing the font shifts the keys' text, because the label sizes and the centring were tuned on Segoe UI.**
 
@@ -250,7 +250,9 @@ All five options draw the button shapes as primitives (2b), so none needs a symb
 - **ImGui keeps a CPU copy of the pixels** (`ImTextureData::Pixels`, `imgui.h:3576`) as well as the GPU image.
 - **When space runs out, sizes unused for two frames are dropped** before the texture grows (`imgui_draw.cpp:4236-4248`).
 
-**Estimated upper bound on the keyboard's glyph pixels.** Each glyph's box was taken from the font's `glyf` table. The box was sized the way ImGui's loader sizes it (`imgui_draw.cpp:4780-4812`, 1 px padding), at the section 2d sizes. The estimate assumes every character in 2a is drawn at every size where it can appear. The text-field size counts all 221 key characters. The title and suggestion size counts the word list's characters.
+**An estimate of the keyboard's glyph pixels.** Each glyph's box was taken from the font's `glyf` table. The box was sized the way ImGui's loader sizes it (`imgui_draw.cpp:4780-4812`, 1 px padding), at the section 2d sizes. The estimate assumes every character in 2a is drawn at every size where it can appear. The text-field size counts all 221 key characters. The title and suggestion size counts the word list's characters.
+
+It is an estimate, not a bound. It leaves out the multi-line field's 30 px size, labels shrunk to fit their key, and free text beyond the keyboard's characters.
 
 | | 720p | 1080p | 1440p | 4K |
 |---|---:|---:|---:|---:|
@@ -259,17 +261,22 @@ All five options draw the button shapes as primitives (2b), so none needs a symb
 | lbp3-recompiled's Segoe pair, for scale | 111,876 px (0.43 MiB) | 226,623 px (0.86 MiB) | 255,480 px (0.97 MiB) | 410,766 px (1.57 MiB) |
 
 - **MiB means 4 bytes per pixel, held once on the CPU and once on the GPU.** Packing waste comes on top.
-- **These glyphs alone need at least a 1024×512 texture at 1080p (2 MiB) and a 1024×1024 one at 4K (4 MiB).** They share the atlas with whatever the menu has already baked.
+- **These glyphs alone need at least a 512×1024 texture at 1080p (2 MiB) and a 1024×1024 one at 4K (4 MiB).** The atlas grows 512×128, 512×256, 512×512, 512×1024, 1024×1024 and so on (`imgui_draw.cpp:4218-4222`). It is shared with whatever the menu has already baked.
 - **The four options cost about the same.** The size differences come from the fonts' proportions (DejaVu wide, Segoe compact), not from coverage.
 - **Going from 1080p to 4K less than doubles the cost,** because sizes above 36 px drop the 2× oversampling.
 
 ## 7. Side findings for the map
 
-- **The English word list has 13 entries spelt with Greek look-alike letters,** such as `yοu` (count 3225), `tο` and `οf`, at `data/osk/words_en.txt` lines 8404, 9820, 14912, 21364, 21746, 23154, 23190, 23554, 23848, 24799, 24950, 27754 and 29690.
-  - They come from the source frequency list.
-  - They can't be reached by typing Latin letters, but they inflate the list. A font without Greek would draw them as `?` if one were ever suggested.
+- **The English word list has 13 entries that are common English words spelt with Greek look-alike letters.** They are at `data/osk/words_en.txt` lines 8404, 9820, 14912, 21364, 21746, 23154, 23190, 23554, 23848, 24799, 24950, 27754 and 29690, all checked.
+  - Twelve use Greek omicron U+03BF for `o` (`yοu` with count 3225, `tο`, `οf`, `dο`, `fοr`, `knοw`, `οn`, `nοt`, `nο`, `dοn`, `sο`, and `yου` with an upsilon too). One uses eta U+03B7 for `h` (`ηe`).
+  - The file says it was adapted from hermitdave/FrequencyWords (`words_en.txt:2`). Whether these entries are in that source or came in when the list was built was not checked.
+  - **Some can be suggested.** `Suggest` matches on a lower-cased prefix (`runtime/src/ui/osk_words.cpp:72-76`, `:275-299`), so after a Latin `y`, `yοu` is a candidate, ranked by its count below the real words. Whether one ever reaches the bar was not traced.
+  - A font without Greek (Fredoka, Patrick Hand) would draw the Greek letter as `?`. DejaVu, Inter, Noto and Segoe have it.
   - The shipping ticket may want them filtered out when the list is copied.
-- **Game-supplied text (title, placeholder, starting text) is in the game's language.** If the game can run in Japanese, Korean or Chinese, only option B on Windows has CJK glyphs, and only when the overlay's own language is also zh, ja or ko (`bbport_overlay.cpp:3486-3488`). No option covers it under Proton (two of the four files exist there, but the merge is in the DejaVu path only) or on the AppImage.
+- **Game-supplied text (title, placeholder, starting text) is in the game's language.** If the game can run in Japanese, Korean or Chinese, the only text font with CJK glyphs is the atlas's DejaVu Sans (options B and C, and E's fallback to B). It gets them only in the Windows build, when the overlay's own language is also zh, ja or ko (`bbport_overlay.cpp:3484-3488`).
+  - Going by the code path, not run, that build merges up to four files on Windows and two under Proton (`msgothic.ttc` and `malgun.ttf`, Japanese and Korean forms), none under plain Wine.
+  - The AppImage merges none.
+  - Options A and D, and E on Windows, have no CJK merge.
 
 ## 8. Could not settle
 
