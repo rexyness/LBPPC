@@ -6,7 +6,7 @@ Sources, read at these commits (line numbers drift):
 
 - **LBPPC** `e8e231a` (this branch's base).
 - **lbp3-recompiled** `0598ebb` (`D:\Recomps\lbp3-recompiled`).
-- **Dear ImGui:** LBPPC builds `gpu/third_party/imgui` (`gpu/CMakeLists.txt:292-297`), a submodule of ocornut/imgui (`.gitmodules:4-6`) pinned at `f1cc2ae`, version 1.92.9b (`imgui.h:32-33` of that checkout). lbp3-recompiled builds shadPS4's copy, 1.93.0 WIP (`third_party/shadPS4/externals/imgui/imgui.h:32-33`). The keyboard calls only draw-list, font and IO functions, and 1.92.9b has them (`ClearInputMouse` `imgui.h:2571`, `IsMousePosValid` `:1116`, `CalcTextSizeA` `:3963`, `ImDrawFlags_Closed` `:3300`).
+- **Dear ImGui:** LBPPC builds `gpu/third_party/imgui` (`gpu/CMakeLists.txt:292-297`), a submodule of ocornut/imgui (`.gitmodules:4-6`) pinned at `f1cc2ae`, version 1.92.9b (`imgui.h:32-33`). The ImGui files were read from a checkout of that same commit, because this branch's worktree has the submodule empty. lbp3-recompiled builds shadPS4's copy, 1.93.0 WIP (`third_party/shadPS4/externals/imgui/imgui.h:32-33`). The keyboard calls only draw-list, font and IO functions, and 1.92.9b has them (`ClearInputMouse` `imgui.h:2571`, `IsMousePosValid` `:1116`, `CalcTextSizeA` `:3963`, `ImDrawFlags_Closed` `:3300`).
 
 Paths starting `ui/` or `video/` are in lbp3-recompiled's `runtime/src/`. All other paths are LBPPC's.
 
@@ -144,7 +144,7 @@ Where the answer path falls short:
 
 ### 3. Scale: 720p to 4K, and ultrawide
 
-- **Two scale rules.** The keyboard uses `s = min(width/1920, height/1080)` (floor 0.1) for a 793 × 528 panel (628 multiline) (`ui/osk_overlay.cpp:540-542`). LBPPC's menu uses `k = max(height/1080, 0.75)` (`bbport_menu_sheet.cpp:118-120`, applied each frame in `bbport_overlay.cpp:3863-3869`). There is no player-set UI scale.
+- **Two scale rules.** The keyboard uses `s = min(width/1920, height/1080)` (floor 0.1) for a 793 × 528 panel (628 multiline) (`ui/osk_overlay.cpp:540-542`). LBPPC's menu uses `k = max(height/1080, 0.75)` (`bbport_menu_sheet.cpp:118-120`, applied each frame in `bbport_overlay.cpp:3863-3869`). The player cannot set a scale for the menu. The FPS counter has a scale of its own (`overlay_scale`, 50-300 %, `bbport_overlay.cpp:3180`, `:3191`).
 
 | Window | Keyboard `s` | Panel (px) | Menu `k` |
 |---|---|---|---|
@@ -159,7 +159,7 @@ Where the answer path falls short:
 - **Coordinates.** The overlay works in swapchain pixels: `DisplaySize` (`bbport_overlay.cpp:3860`), and the mouse multiplied by the pixel density (`:3637-3638`). The keyboard's geometry is computed from the display size every frame (`ui/osk_overlay.cpp:1125`, `:1172`). Its place is kept as a fraction of the room it can move in (`:142-147`, `:545-562`). So resizes, exclusive modes and DPI changes need nothing like lbp3-recompiled's window-change `Reset` (`ui/osk_overlay.cpp:1177-1187`). LBPPC has one window for the life of the process.
 - **Ultrawide.** The overlay covers the whole window, but the game picture may not:
   - The game's layout is widened for ultrawide (`probe.c`, per the comment at `vk_presenter.cpp:823-826`), so its frame normally fills the window.
-  - Scenes without one (movies, loading screens) are drawn 16:9 only with `LBPPC_PILLARBOX=1`. The blit fits the frame into the window either way (`:1333-1339`).
+  - Frames without a 3D scene (movies, loading screens) are drawn in a 16:9 area only with `LBPPC_PILLARBOX=1` (`:827-832`). The blit fits the frame into the window either way (`:1333-1339`).
 
   The keyboard centres in the window and can be moved anywhere in it, including over any bars.
 
@@ -181,10 +181,14 @@ Where the answer path falls short:
 - **One place presents.** `swapchain.Present` is called only from `PresentImage` (`vk_presenter.cpp:1443`; `vk_swapchain.cpp:468` is the only `presentKHR`).
 - **That place draws the overlay.** `PresentImage` calls `NotePresent` and `Render` for each image (`:1364-1396`). `Present` calls `PresentImage` for each generated frame and then for the game's frame (`:1045-1053`, `:1091`). `Init` sizes the overlay's buffers for this (`num_images × (MaxGenerated + 1)`, `:184-187`).
 - **Generation never sees the overlay.** Frame generation reads the game's composed frame (and the picture before the UI), before any present (`:698-755`). The overlay is drawn afterwards, into the swapchain image. So the keyboard is never interpolated and cannot ghost. Every image shows the keyboard's current state.
-- **The 60 fps extra frames are ordinary guest flips.** The 60 fps code marks the flip `'E'` and calls the game's own flip (`runtime_lbp3_60fps.c:5877-5880`). `sceVideoOutSubmitFlip` passes the mark on (`video_out.cpp:234`), and the flip is presented like any other (`driver.cpp:437-459`). Extra frames are left unpresented only in test modes, or at camera cuts (`runtime_lbp3_60fps.c:5867-5870`, `:11104`; the discard path is `driver.cpp:757-766`). When nothing is presented, nothing goes without the overlay.
-- **60 fps and frame generation don't stack.** With frame generation on, every pass presents once (`runtime_lbp3_60fps.c:70-72`).
+- **The 60 fps extra frames are ordinary guest flips.** The 60 fps code marks the flip `'E'` and calls the game's own flip (`runtime_lbp3_60fps.c:5877-5880`). Both flip entry points pick up the mark:
+  - `sceVideoOutSubmitEopFlip` takes it with the discard flag and submits on the flip interrupt (`video_out.cpp:405-447`);
+  - `sceVideoOutSubmitFlip` takes it for a flip without an end-of-pipe event (`:234`).
 
-The consequence is the cadence, not the picture. If the keyboard's per-frame work runs in `Render`, it runs once per present: at the game's rate, doubled at 60 fps, multiplied by frame generation. Generated frames are spread evenly between the game's frames (`vk_presenter.cpp:1021-1056`). The keyboard's logic is time-based (§ "What the keyboard expects"), so a varying rate is harmless.
+  From there the flip is presented like any other (`driver.cpp:767-768`, `:437-459`). Extra frames are left unpresented only in test modes, or at camera cuts (`runtime_lbp3_60fps.c:5867-5870`, `:11104`). Those take the discard branch (`driver.cpp:757-766`), which presents nothing, so there is nothing to draw the overlay on.
+- **By default, 60 fps and frame generation run together.** Frame generation generates between the game's real and extra frames. Only `LBPPC_60FPS_WITH_FG=0` brings back the one-or-the-other rule (`bbport_settings.cpp:424-438`, `:457-460`; the gate the 60 fps code asks is `lbp3gpu_60fps_wanted`, `lbp3_api_union.cpp:153-155`). `runtime_lbp3_60fps.c:70-72` still describes the other repo's rule. So the present rate can be the game's 30, doubled by the extra frames, and multiplied again by frame generation.
+
+The consequence is the cadence, not the picture. If the keyboard's per-frame work runs in `Render`, it runs once per present, at whatever that rate is. Generated frames are spread evenly between the game's frames (`vk_presenter.cpp:1021-1056`). The keyboard's logic is time-based (§ "What the keyboard expects"), so a varying rate is harmless.
 
 What would hurt is no presents at all (§1 Drawing). Generated frames are dropped when the presenter falls behind (`:1030-1032`, `:1047-1048`), which only lowers the rate.
 
@@ -228,7 +232,7 @@ The dialog's pad sample leaves out the captured mouse (`:1305-1307`). So under o
 
 **The Create mouse** (`Lbp3Mouse`) reports `captured` while the overlay holds input (`lbp3_mouse.cpp:208`), and the runtime then neither steers nor presses (`active`, `runtime_lbp3_mouse.c:846`, `:864`). But its observer sees every window event before the overlay (`window.cpp:678`). It moves its pointer with every motion and click made on the keyboard (`lbp3_mouse.cpp:40-57`) and remembers a click until the next poll (`:53-56`, `:214-215`).
 
-While the keyboard is up, each pass's poll consumes those clicks harmlessly. But the click that answers can be read by the first poll after the keyboard is gone. The pointer is then wherever the player left it on the keyboard, so in Create the Popit cursor heads there.
+While the keyboard is up, each pass's poll consumes those clicks harmlessly. But the click that answers can be read by the first poll after the keyboard is gone. The pointer is then wherever the player left it on the keyboard, so in Create the Popit cursor likely heads there. The steering code was not read for this.
 
 The Create mouse's buttons go to `runtime_mouse_pad_buttons` (`runtime_lbp3_mouse.c:862-879`). Nothing in this checkout reads that variable outside `runtime_lbp3_mouse.c`, despite its comment ("read by runtime_pad.c", `:52`). So no pad press leaks through that path today. The cursor jump is the thing to watch in a prototype.
 
