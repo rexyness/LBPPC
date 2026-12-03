@@ -23,10 +23,12 @@ Sources, with line numbers as of:
   pad thread. Held-button repeat needs a per-read state plus a clock, which this path provides.
 - **Path B, SDL events on the window thread,** knows which physical controller pressed (`which`). It does not know
   which player that controller belongs to, ignores `input.ini` remaps and the scripted test pad, follows at most 4
-  controllers, and gives no repeat. Today it reads no sticks or triggers at all.
-- **`ImeParam.user`:** the eboot fills it from a per-player record, chosen by the id the requester passed. It is not
-  the initial user or a constant. Whether player 2's record holds user 2, and whether player 2 can open a text field at
-  all, can only be seen in a run. LBPPC neither keeps nor logs the field today, so that run needs a one-line log first.
+  controllers, and gives no repeat. The window keeps every controller's axes, but today neither the menu nor the text
+  box uses a stick or trigger.
+- **`ImeParam.user`:** the eboot reads it, for each request, from the record matching the id that request carries. It
+  is not hard-wired to the initial user. Two things can only be seen in a run: whether a request made by player 2
+  carries player 2's id, giving user 2, and whether player 2 can open a text field at all. LBPPC neither keeps nor logs
+  the field today, so that run needs a one-line log first.
 
 ## What the keyboard reads from the controller
 
@@ -131,8 +133,9 @@ How today's text box is wired:
   - The pad file is re-read at most every 20 ms (:1408). On Windows a change is seen by whole-second mtime plus file
     size (:1412-1415), so two edits of the same length within one second are missed ("left" then "down"). A typing
     script has to vary the length or wait.
-  - `LBPPC_TEST_VPADS` virtual controllers (:206-264) are real SDL gamepads, so both paths see them. They have only
-    Start, Guide, Cross, Circle, Square and Triangle (:223-226): no d-pad, sticks or shoulders.
+  - `LBPPC_TEST_VPADS` virtual controllers (:206-264) are SDL virtual gamepads. Path A reads them like any controller,
+    and path B should get their events too, though that was not checked. They have only Start, Guide, Cross, Circle,
+    Square and Triangle (:223-226): no d-pad, sticks or shoulders.
   - `BB_IME_TEXT` answers the dialog at once with preset text, and nothing is shown (runtime_services.c:490-491).
   - No test covers `dialog_buttons`: tests/test_pad.c includes runtime_pad.c and stubs `runtime_ime_running` to 0
     (tests/test_pad.c:30-32).
@@ -155,14 +158,16 @@ which the present thread draws.
   shape: `input::Read` "may read the real pad ... from any thread" (r: input/gamepad.h:35-36).
   - LBPPC has the channel already: `Lbp3RuntimeServices` (gpu/lbp3gpu.h:129-134), filled by src/probe.c:3495-3497.
     Its `pad_player` is called this way, from the present thread (above).
-  - Edges are judged at the present rate. That rate changes with frame generation, but `Repeater` uses a millisecond
-    clock.
+  - Edges are judged at the present rate. `PresentImage` draws the overlay on generated frames as well as real ones
+    (gpu/shadps4/video_core/renderer_vulkan/vk_presenter.cpp:1052, :1091, :1366, :1395-1396). The rate therefore
+    rises with frame generation, but `Repeater` uses a millisecond clock.
   - Sampling has side effects that would now come from a second thread, though still under `lock`:
     - `current_gamepad()` runs player 1's controller following and joining (:266-330).
     - Stick state moves on (`StickState`, :584-592).
     - The motion clock moves on (:1377-1391).
-  - Today the pad thread already samples twice per read while the overlay captures: `sample_host` at :1563 returns
-    early at :1294, then `dialog_buttons` samples in full (:1553).
+  - Today the pad thread already samples twice per read while a dialog runs: `sample_host` at :1563 returns early at
+    :1294, then `dialog_buttons` samples in full (:1553). With only the menu up, `dialog_buttons` returns at :1551
+    first.
 
 ### Presses held when it opens, and after it closes
 
@@ -173,7 +178,9 @@ which the present thread draws.
   - `dialog_buttons` is reached only while the overlay captures input (:1564).
   - When a dialog ends, the window thread drops `text_entry_active` within about a millisecond (window.cpp:507-512,
     :649-654, :662-665). The game's main thread sets `ime.running = 0` only at its next `ime_status` poll
-    (runtime_services.c:501-506, :478). Usually no read falls between the two.
+    (runtime_services.c:501-506, :478).
+  - So capture usually ends before the dialog stops running, and no read sees capture still on with no dialog running.
+    The reset is never reached.
   - Unless the menu, an invitation or the save list is up between dialogs, the next dialog would then start with
     `fresh = 0` and the previous dialog's `held`.
   - Example: a dialog cancelled with Circle leaves `held = Circle`. If Cross is still held when the next dialog's first
@@ -222,7 +229,7 @@ which the present thread draws.
   thread (window.cpp:641-656).
 - **Scripted tests:**
   - `BB_PAD_FILE` and `BB_PAD_REPLAY` are invisible: only `runtime_pad.c` reads them.
-  - `LBPPC_TEST_VPADS` controllers are visible, with their six buttons.
+  - `LBPPC_TEST_VPADS` controllers should be visible, with their six buttons (not checked).
   - `LBPPC_MENU_FILE`'s `key_press=` pushes keyboard events only (window.cpp:105-120).
 
 ### Thread, and how it would reach the keyboard
@@ -277,6 +284,8 @@ arrive at most about a millisecond after the press (bbgpu.cpp:324-328).
   "The keyboard waits underneath unchanged" needs a separate "the keyboard is on top" signal on either path, as
   lbp3-recompiled's `Poll(top)` has (r: osk_overlay.cpp:1037-1051).
 - **The PC keyboard and the mouse** reach the keyboard only as window-thread events, whatever path the controller takes.
+- **Every player's game input is neutral while the overlay captures input:** player 1's (runtime_pad.c:1294) and
+  players 2-4's (:1608). Today, while one player types, the others stand still in the game.
 - **Joining keeps working while a dialog is up.** `current_gamepad()` runs the join logic at every sample
   (runtime_pad.c:327-328, :861-913). The keyboard does not use Options, so a player can still join while it is up.
 - **Background input.** While the overlay captures input, the dialog sample skips the "Controllers in the background"
@@ -291,8 +300,8 @@ state does not keep it (:450), and the open log line does not print it (:496). l
 **The eboot (US 1.28), disassembled for this ticket:**
 - **`0x559710` adds a text request.** It takes an id in `edi` and refuses a second request for an id that already has
   one (`0x559740`-`0x55974c`). It stores the id at entry+4 (`0x55977a`). At entry+3 it stores the result of
-  `0x3512c0(<[0x130d5b8+0x10]>, id)` (`0x55977d`-`0x55978f`). Only when entry+3 is non-zero is the entry marked
-  pending and counted (`0x5597d8`-`0x5597eb`); otherwise it is stored but never opened.
+  `0x3512c0(<[0x130d5b8+0x10]>, id)` (`0x55977d`-`0x55978f`). This function marks the entry pending and counts it
+  only when entry+3 is non-zero (`0x5597d8`-`0x5597eb`). The notes call entry+3 "local user" (notes: m2/ime.md:11).
 - **`0x559060` opens a pending entry.**
   - With entry+3 set, it looks the id up with `0x248080` (`0x559094`-`0x5590ac`). That function scans an array of
     `0x13f0`-byte records for the one whose +0x108 equals the id (`0x248080`-`0x2480c1`).
@@ -300,7 +309,11 @@ state does not keep it (:450), and the open log line does not print it (:496). l
   - This is the "[player + 0xe8]" of notes: m2/ime.md:23. The request table's fields are in notes: m2/ime.md:11.
 
 **What this settles.**
-- The dialog's user is per requester: the record of whoever asked. It is not the initial user and not a constant.
+- The dialog's user is read for each request, from the record matching the id that request carries. It is not
+  hard-wired to the initial user. That ids are kept one request per id, in a table of 4 entries (notes:
+  m2/ime.md:11), fits a per-player id, but does not prove one.
+- One caller looked at, the Popit request (`0x70bc40`), passes a field (+0x10) of an object it keeps on the stack
+  (`0x70bbf6`-`0x70bbfd`, `0x70bc3d`). Which object that is was not traced.
 - notes: coop/re.md:24 and :41 ("the keyboard belongs to the initial user") are about `sceImeKeyboardOpen`, the
   hardware keyboard, not this dialog. The same list was already wrong about saves (notes: coop/re.md:49-51).
 
@@ -313,8 +326,8 @@ state does not keep it (:450), and the open log line does not print it (:496). l
 
 **The run that would settle it.**
 1. A build that logs `param->user` in `ime_init`: one `printf`, not made here.
-2. Two real controllers. `LBPPC_TEST_VPADS` can make player 2 join (a file holding `1 2:start`; runtime_pad.c:206-209),
-   but its six buttons cannot drive the Popit.
+2. Two real controllers. The `LBPPC_TEST_VPADS` virtual controllers (runtime_pad.c:206-209) have only six buttons, so
+   they cannot drive the Popit.
 3. Player 1 renames a level from the Pod (notes: m2/ime.md:182-193, route A). Expect `user 1`.
 4. Player 2, in Create, opens their own Popit, places a sticky note or speech bubble and edits its text (notes:
    m2/ime.md:38-48, :195, route B). Expect `user 2`.
@@ -370,5 +383,5 @@ on the thread that does them now.
 - **`ImeParam.user` at run time** for players 2-4: the run above.
 - **Whether `fresh` really stays stale between dialogs:** a reading of the code. A test that drives `dialog_buttons`
   across two dialogs would show it; tests/test_pad.c stubs the dialog out today.
-- **Whether `BbOverlay::Render` runs on generated frames with frame generation on,** which sets the pull option's
-  sampling rate. Not looked at.
+- **Which object the Popit's request id (+0x10) comes from,** and the ids the other callers pass (notes:
+  m2/ime.md:37-61). The run above answers the same question more directly.
