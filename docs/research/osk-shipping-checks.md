@@ -17,10 +17,12 @@ Nothing was built or run. Every claim below comes from reading the files named.
 
 - **The word list ships as a loose file, `data/osk/`, at the top of the package,** with `NOTICE.md` and
   `SCOWL-Copyright.txt` beside it, as lbp3-recompiled does. In LBPPC's layout (`bin/` in a release, `out/` in a checkout)
-  the keyboard's own search finds it with no change. Each of the two `package.sh` files needs about three lines.
-  `NOTICE.md` needs one fix: it names a tool LBPPC doesn't have.
-- **osktest:** its model and word-list half (lines 62-686) has no dependencies and can become a plain CI target now,
-  like `pad-use-test`. Its overlay and screenshot half uses an SDL renderer, which LBPPC's presenter doesn't have.
+  the keyboard's own search (`<exe>/../data/osk`) finds it on Windows with no change. On Linux it finds nothing until
+  the file name constant uses `/` instead of `\\`. Each of the two `package.sh` files needs about three lines.
+  `NOTICE.md` and the list's own header both name a tool LBPPC doesn't have.
+- **osktest:** its model and word-list half (lines 62-686) needs no window, no renderer and no GPU, only SDL3 for two
+  small calls, so it can become a CI target now, like `input-map-test`. Its overlay and screenshot half uses an SDL
+  renderer, which LBPPC's presenter doesn't have.
   That half follows whatever ticket #4 decides about drawing. As written, its shipped-word-list check would skip quietly
   in LBPPC, because it looks one folder above the test program.
 - **Scripted check:** `BB_PAD_FILE` is the only route that can press every button LBPPC knows. Today, though, nothing
@@ -59,7 +61,9 @@ Nothing was built or run. Every claim below comes from reading the files named.
   - `tools/package/LICENSES.md:17-19` calls the list a separate data file read at run time, "not part of the programs".
   - `tools/package/CREDITS.md:31-32` credits FrequencyWords and SCOWL.
 - **The files** (`data/osk/`):
-  - `words_en.txt`: 30,003 lines, 408,806 bytes in a Windows checkout. git stores LF line ends.
+  - `words_en.txt`: 30,003 lines, 408,806 bytes in a Windows checkout. git stores all three files with LF line ends
+    (`git ls-files --eol`: `i/lf`).
+  - Its own header (line 3) also says it is built by `tools/osk_wordlist.py`.
   - `NOTICE.md`: 41 lines.
   - `SCOWL-Copyright.txt`: 248 lines.
 - **Line ends:** the loader trims `\r` (`runtime/src/ui/osk_words.cpp:31`). LBPPC has no `.gitattributes`, so a
@@ -81,7 +85,12 @@ Nothing was built or run. Every claim below comes from reading the files named.
   | AppImage | `opt/lbppc/bin/LBPPC-Game` | `packaging/linux/package.sh:38` |
   | Checkout | `out/LBPPC-Game(.exe)` | `build.sh:31,94`; `run.py:348-350` |
 
-  So `data/osk/` at the package root, the AppImage's `opt/lbppc/` and the repo root is found by step 2 in all three.
+  So `data/osk/` at the package root, the AppImage's `opt/lbppc/` and the repo root is where step 2 looks in all
+  three.
+- **But on Linux the search finds nothing as written.** The file name is one constant, `"data\\osk\\words_en.txt"`
+  (`osk_overlay.cpp:183`), used by all three steps (`:212-215`). On Linux a backslash is an ordinary character in a
+  file name, not a folder separator, so no step finds `data/osk/words_en.txt` there. With `/` (which Windows also
+  accepts) the search works in all three layouts. This belongs with the other Windows-only pieces in section 2.
 - **The working-folder fallback:**
   - `run.py` starts the game in `DATA` (`run.py:546`). That is the install or repo folder unless `LBPPC_DATA_DIR` is
     set (`run.py:17-20`).
@@ -111,7 +120,8 @@ Nothing was built or run. Every claim below comes from reading the files named.
   `licenses/` and `LICENSE`, and LBPPC is GPL-3.0-or-later (`README.md:190`). The backslash is Windows-only, and the
   AppImage also ships the notice.
 - **Line 21:** says "`tools/osk_wordlist.py` in the port's source builds it". LBPPC has no such file. The tool is 199
-  lines and standard-library Python, and it pins its inputs (`tools/osk_wordlist.py:1-24`).
+  lines and standard-library Python, and it pins its inputs (`tools/osk_wordlist.py:1-24`). `words_en.txt`'s own
+  header names the same tool (its line 3).
 - **Line 33:** says `SCOWL-Copyright.txt` is "beside this file". That stays true only if both files go into the same
   folder.
 
@@ -133,7 +143,9 @@ Nothing was built or run. Every claim below comes from reading the files named.
 - **`NOTICE.md` line 21.**
   - Option A: copy `tools/osk_wordlist.py` into LBPPC's `tools/`. This fits the map's "copied, not shared" decision,
     and the notice stays true.
-  - Option B: reword the line to point at lbp3-recompiled's repository. The notice then points outside LBPPC.
+  - Option B: reword the line to point at lbp3-recompiled's repository. The notice then points outside LBPPC, and the
+    word list's own header (its line 3, which says "don't edit by hand") still names the missing tool. That tips it
+    towards A.
   - Either is cheap; **not a choice for the human**.
 
 ### What the build issue has to do (from the above)
@@ -144,8 +156,9 @@ Nothing was built or run. Every claim below comes from reading the files named.
 3. `packaging/linux/package.sh`: the same into `$dest/data/osk`, and the scan list (`:130`).
    Optionally, assert the file exists in the AppImage check step (`.github/workflows/linux-appimage.yml:141-157`).
 4. `README.md` "Licence" section: one line saying the word list is CC BY-SA 4.0 (see `data/osk/NOTICE.md`).
-5. `NOTICE.md` line 21, as chosen above.
-6. `docs/release-checklist.md`: an item that the unzipped package has `data/osk/` and that the keyboard's log line says
+5. `NOTICE.md` line 21 and the word list's header line 3, as chosen above.
+6. The word list's name in the keyboard code with `/`, not `\\` (`osk_overlay.cpp:183`), so Linux finds it.
+7. `docs/release-checklist.md`: an item that the unzipped package has `data/osk/` and that the keyboard's log line says
    it loaded 30,000 words. The keyboard prints the count and path to the log (`osk_overlay.cpp:222-223`), and
    `run.py`'s log scrubber replaces the Windows home folder and user name in it (`scripts/log_privacy.py:5-6`).
 
@@ -184,14 +197,17 @@ Nothing was built or run. Every claim below comes from reading the files named.
 
 | Lines | Part | Needs |
 |---|---|---|
-| 62-686 | Tables, text, navigation, modes, repeater, word list, shipped list, prediction bar | The standard library only (below) |
+| 62-686 | Tables, text, navigation, modes, repeater, word list, shipped list, prediction bar | SDL3 for two small calls; no window, renderer or GPU (below) |
 | 687-1243 | Overlay checks | A hidden SDL window and an `SDL_Renderer` (`:1034-1035`) |
 | 1244-1367 | `--shot` | The same renderer |
 | 1369-1424 | `--manual` | A visible window, by hand |
 
-- **The model half is free of SDL, ImGui and Windows:** `osk_model.h:8-13` and `osk_words.h:19-24` include only
-  standard headers. `osk_model.cpp` and `osk_words.cpp` include only those and each other (`osk_model.cpp:1-12`,
-  `osk_words.cpp:1-8`).
+- **The keyboard model and the suggestion engine are free of SDL, ImGui and Windows:** `osk_model.h:8-13` and
+  `osk_words.h:19-24` include only standard headers. `osk_model.cpp` and `osk_words.cpp` include only those and each
+  other (`osk_model.cpp:1-12`, `osk_words.cpp:1-8`).
+- **The test's model half is nearly free of them:** only `ShippedListChecks` calls SDL, `SDL_GetBasePath` and
+  `SDL_GetTicksNS` (`osktest.cpp:522,531,534`). That half needs SDL3 linked, as `input-map-test` does
+  (`gpu/CMakeLists.txt:589-593`), or those two calls replaced. It needs no window, renderer or GPU.
 - **The overlay half fails without a renderer:** the overlay attaches to `(SDL_Window*, SDL_Renderer*)`
   (`osk_overlay.h:64`, forwarded to lbp3-recompiled's overlay host at `osk_overlay.cpp:1025`). With no renderer the
   overlay checks fail outright (`osktest.cpp:1036-1039`).
@@ -208,7 +224,8 @@ Nothing was built or run. Every claim below comes from reading the files named.
   - Which backend LBPPC's keyboard draws with is ticket #4's question.
 - **Windows-only pieces:**
   - In osktest: `<windows.h>` (`:25`), `GetCurrentProcessId` (`:947`), a backslash in the PNG path (`:1349`).
-  - In the overlay: `_stricmp` (`osk_overlay.cpp:194`) and backslash paths (`:79,182,183`).
+  - In the overlay: `_stricmp` (`osk_overlay.cpp:194`) and backslash paths (`:79,182,183`). The one at `:183` is the
+    word list's name, so on Linux the list is never found until it changes (section 1).
   - LBPPC also builds on Linux with gcc (`build.sh:36-95`, the AppImage workflow).
 - **The shipped-list checks would skip quietly in LBPPC:**
   - Both look one folder above the test program: `ShippedListChecks` (`osktest.cpp:519-527`) and the overlay's own
@@ -222,8 +239,8 @@ Nothing was built or run. Every claim below comes from reading the files named.
 ### Choice in this area: osktest whole or split
 
 - **Split.**
-  - One target for lines 62-686, with the word-list path fixed: plain, portable, no GPU, so it joins the CI list at
-    once, like `pad-use-test`.
+  - One target for lines 62-686, with the word-list path fixed: portable, linked with SDL3 and nothing else, no
+    window and no GPU, so it joins the CI list at once, like `input-map-test`.
   - The overlay checks and `--shot` move with ticket #4's drawing decision. If the keyboard draws with LBPPC's Vulkan
     ImGui, `menu-preview`'s CPU rasteriser is the in-repo way to get PNGs without a GPU.
   - Cost: two targets, and the overlay half is rewritten anyway.
@@ -388,10 +405,11 @@ longer opens with the player name. Each item below is touched by them:
 
 - `data/osk/` (three files) at the repo root. It is copied into both packages next to `bin/`, its folder is added to
   both path scans, and it gets a README licence line and a release-checklist item.
-- The word list stays a loose file, as designed. `NOTICE.md` line 21 is fixed by copying `tools/osk_wordlist.py`, or
-  by rewording the line.
-- osktest's model half becomes a portable CI target now, with the word-list path pointed at the repo root. Its overlay
-  half follows ticket #4.
+- The word list stays a loose file, as designed. `NOTICE.md` line 21 and the list's header line 3 name
+  `tools/osk_wordlist.py`; copying the tool keeps both true (rewording works too, but leaves the header stale).
+- The keyboard looks the list up with `/` in its name, not `\\` (`osk_overlay.cpp:183`), or Linux never finds it.
+- osktest's model half becomes a portable CI target now (SDL3 linked, no window, no GPU), with the word-list path
+  pointed at the repo root. Its overlay half follows ticket #4.
 - For ticket #2: the keyboard's pad reading must include `BB_PAD_FILE` (and ideally the replay), or the scripted
   check needs a new input route. With either, the scripted check also has to be committed. Today no driver script is
   in git.
