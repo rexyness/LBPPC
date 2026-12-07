@@ -34,24 +34,29 @@ Sources:
 - **Two players behind one router without hairpin NAT** are always relayed: the server never gives out the LAN
   address.
 - **The relayed game held after a load** (not proven, ranked in section 8). Most likely: a burst lost on the server
-  leg. The relay runs on shadNet's main thread with default socket buffers and a scan of every endpoint for each
-  packet, and its send result is not checked. LBP3 is already known not to recover from game messages lost while the
-  Pod loads (`core/net/p2p_transport.h:67-70`). Next: packets made 11 bytes larger by the relay header, which can push
-  them past the MTU.
+  leg in the host-to-joiner direction. The relay runs on the server object's thread with default socket buffers and a
+  scan of every endpoint for each packet, and its send result is not checked. LBP3 is already known not to recover
+  from game messages lost while the Pod loads (`core/net/p2p_transport.h:67-70`). Next: packets made 11 bytes larger
+  by the relay header, which can push them past the MTU. Once a pair is relayed, both games send through the relay;
+  "the held game was the relayed one" equally reads "the held game was the joiner".
 
 ## 1. What the two games exchange
 
 | Address | Where it comes from | Who uses it |
 |---|---|---|
-| Public IP:port as shadNet sees it (`udpExt`) | Each STUN ping. The client sends one every 5 s (`core/libraries/np/signaling_handler.cpp:40,1400-1405`, `PublishSignalingInfo` `:206-227`) from its single P2P UDP socket. The server stores the sender's address (`shadNet@75edbf0 src/stun_server.cpp:64-88`). | Returned by `RequestSignalingInfos` (`shadNet@75edbf0 src/cmd_matching.cpp:1187-1247`; a room member's address is the fallback, and that is the same `udpExt`, `:391-404`). The client asks for it before it first sends (`signaling_handler.cpp:835-837` via `core/libraries/np/np_matching2/np_matching2_mm.cpp:1437-1499`, which waits up to 5 s, `:1467`). The relay matches on it (section 4). |
+| Public IP:port as shadNet sees it (`udpExt`) | Each STUN ping. The client sends one every 5 s (`core/libraries/np/signaling_handler.cpp:40,1400-1405`, `PublishSignalingInfo` `:206-227`) from its single P2P UDP socket. The server stores the sender's address (`shadNet@75edbf0 src/stun_server.cpp:64-88`). | Returned by `RequestSignalingInfos` (`shadNet@75edbf0 src/cmd_matching.cpp:1187-1247`). The fallback is a room member's stored address, which is that member's `udpExt` or, with none, its TCP address with port 0 (`:391-404`). The client refuses port 0 (`np_matching2_mm.cpp:1486-1488`). The client asks for it before it first sends (`signaling_handler.cpp:835-837` via `core/libraries/np/np_matching2/np_matching2_mm.cpp:1437-1499`, which waits up to 5 s, `:1467`). The relay matches on it (section 4). |
 | LAN address | `ping.local_ip = LocalAddr()` (`signaling_handler.cpp:219`, `np_matching2_signaling.cpp:68`), which is the address of the local end of the shadNet TCP connection (`np_matching2_mm.cpp:827-831`). | Nobody. The server ignores it (`shadNet@75edbf0 src/stun_server.cpp:64-88`; `documentation/signaling.md:81` lists the stored fields), and no LBPPC patch changes that. The comment at `core/libraries/np/np_signaling/np_signaling_transport.h:33-34` ("shadNet hands it to players behind the same public IP") does not hold for this server. The ping has no LAN port either (`np_signaling_state.h:31-35`). |
 | UPnP-mapped port | The router is asked to forward the bound P2P port, with the same number outside and inside (`core/libraries/net/net_upnp.cpp:127-147`; `net_kernel.cpp:107-118`). The port is random, because run.py sets `BB_P2P_PORT=0` (`run.py:498`). UPnP is off in the game code by default (`gpu/bbnet/include/core/emulator_settings.h:60`) and switched on by run.py for shadNet sign-in (`run.py:499-501`). | Nobody is told it. Handshake and control packets carry `mapped_port = 0` (`signaling_handler.cpp:488,524,540`), and `GetExternalPort` has no caller. The forward only helps if the router happens to send the game's outgoing packets from that same port, so that it equals `udpExt`. |
 | `mapped_addr` in handshake and control packets | The sender's public IP from its STUN echo (`signaling_handler.cpp:487,523,539`). | Only as a fallback when the source address is 0 (`:935,950,1098,1106`), except in ActivationAck, where it overwrites the stored address while keeping the old port (`:1159-1161`). |
-| Source address of each packet received | The UDP source address. For a relayed packet it is the address in the relay header, that is the sender's `udpExt` (`core/net/p2p_transport.cpp:428-434`; patch `lbppc-shadnet.patch:123-131`). | LBPPC change: the stored peer address follows it on Offer, Accept and ActivationRequest (`signaling_handler.cpp:933-936,950-951,1106-1107`). The game reads that stored address once the connection is established (`np_signaling_state.cpp:425-438`) and uses it for its own packets. |
+| Source address of each packet received | The UDP source address. For a relayed packet it is the address in the relay header, that is the sender's `udpExt` (`core/net/p2p_transport.cpp:428-434`; patch `lbppc-shadnet.patch:123-131`). | LBPPC change: the stored peer address follows it on Offer, Accept and ActivationRequest (`signaling_handler.cpp:933-936,950-951,1106-1107`). The library gives the game that stored address once the connection is established (`np_signaling_state.cpp:425-438`). The game puts the UDP port of its destination in its own sockaddr (`net_translate.cpp:224-233`). Presumably it takes it from that answer: LBP3's own code was not read. |
 
-LBP3 uses `sceNpSignalingActivateConnection` (Sig1), not Matching2 rooms on shadNet: LBPPC's patch notes that LBP3
-sends shadNet no Matching2 commands (`lbppc-shadnet.patch:35-38`). The Matching2 path (`StartMatching2`,
-`signaling_handler.cpp:1711-1783`) uses the same peer transports, the same 4 s switch and the same relay.
+Which path LBP3 uses is inferred, not read. LBP3 imports both `sceNpSignalingActivateConnection` (Sig1) and the
+Matching2 room calls (`src/import_names.inc:328-363,391`). LBPPC's patch notes that LBP3 sends shadNet no command that
+leads with its NP Communication ID (`lbppc-shadnet.patch:35-38`), which points to Sig1, with no Matching2 rooms on
+shadNet. Either way the answer below holds: the Matching2 path (`StartMatching2`, `signaling_handler.cpp:1711-1783`)
+uses the same peer transports, the same 4 s switch and the same relay. The log answers it: the info line
+`result: ... peer='...' rc=... connId=...` (`np_signaling.cpp:312-316`) is written on each PC that calls
+ActivateConnection.
 
 ## 2. The sequence and its timing
 
@@ -88,6 +93,9 @@ sends shadNet no Matching2 commands (`lbppc-shadnet.patch:35-38`). The Matching2
 - **Retries:** every 500 ms for 30 s, from each side that has a transport. **Timing:** a punch between two cone NATs
   works only if the later side starts sending less than about 4 s after the earlier side's first Offer. Otherwise the
   earlier side has already switched to the relay (section 4), and the relay is permanent (section 7).
+- **Open: does LBP3's host also activate the joiner?** If it does, and does it soon enough, ordinary routers punch
+  through. If not, they relay unless the host's port is forwarded (R1). The `result: ... connId=` line
+  (`np_signaling.cpp:312-316`) in both PCs' logs answers it.
 
 ## 4. The switch to the relay
 
@@ -120,9 +128,9 @@ and sends it to shadNet UDP 31314 (`p2p_transport.cpp:345-349,367-385`; TCP port
 - rewrites the packet as `SMRL 03 <sender's udpExt>` and sends it with `writeDatagram`, ignoring the result
   (`:123-132`).
 
-The relay socket is the STUN socket. It lives on the server's main thread (`shadNet@75edbf0 src/server.cpp:110-114`),
-while each TCP session has its own thread (`:286-295`). It is bound with default buffer sizes
-(`src/stun_server.cpp:28-36`).
+The relay socket is the STUN socket. It is a child of the server object and runs on that object's thread
+(`shadNet@75edbf0 src/server.cpp:110-114`; `main.cpp` was not read), while each TCP session has its own thread
+(`:286-295`). It is bound with default buffer sizes (`src/stun_server.cpp:28-36`).
 
 **One-sided.** Only the side that heard nothing switches. The other side learns from the first relayed packet:
 `HandlePacket` adds the source IP to `relayed_peers_` ("answer the way it came", `p2p_transport.cpp:432`) and logs
@@ -139,8 +147,9 @@ relayed packets are dropped by the server, the other side never learns, and the 
 - **Router with hairpin NAT:** direct works through the router. If the router rewrites hairpinned packets to come from
   its own LAN address, the stored peer address becomes that LAN address. Should that pair later be relayed, its frames
   name a destination the server does not know, and they are dropped (section 9, S3).
-- **Router without hairpin NAT:** neither game hears the other. Both switch after 4 s (both sides decide this on their
-  own, so it is symmetric) and are relayed through the internet although they sit on one LAN. Both now have `P` in
+- **Router without hairpin NAT:** neither game hears the other. A game that has sent Offers switches 4 s after its
+  first one. If both games activated, both switch on their own; if only one did, the other follows the first relayed
+  packet (section 4). Either way the pair is relayed through the internet although both sit on one LAN. Both now have `P` in
   `relayed_peers_`, so **every** player behind `P` is relayed from that game for the rest of the process.
 - The per-peer traffic log is keyed by IP too (`p2p_transport.cpp:262-271`): two players behind `P` share one
   "Online: peer" line on a third player's PC.
@@ -175,14 +184,22 @@ The field data (`docs/support/BUGS.md` "Co-op divergence", `:108-143`; `docs/mer
 - The whole world stops stepping while the other player plays on.
 - Sync reports keep arriving in both directions, so the link is up.
 
+Two cautions before the list:
+
+- **Relayed means joiner.** Once a pair is relayed, both games send through the relay (section 4). The only
+  difference is which one logged "No answer". In the field pairs the relayed side was also the joiner (support
+  ticket 7: guest on the relay, host direct), so "held = relayed" is equally "held = joiner".
+- **The old queue cause is already fixed in every field build.** The 1 MB per-port queue and its "dropped a game
+  packet" line came in 5909142 (2026-11-11). Every release from v0.1.0 contains it, so every field log has it.
+
 BUGS.md says the relay "forwards any size, in order, both ways". That is true of the server code, but not of the
 path: see 1 and 2 below. Whether one lost message can hold the world for good depends on what LBP3 waits for
 (ticket "What LBP3 waits for before its world steps in online co-op"). `p2p_transport.h:67-70` records that messages
 lost while the Pod loaded already left a guest's world taking no input once (2026-11-11).
 
-1. **A burst lost on the server leg.** The Pod load sends a burst (`p2p_transport.h:67-70`). Only the relay leg has
-   reasons to lose part of a burst:
-   - its socket uses default buffers on shadNet's main thread (`server.cpp:110-114`; `stun_server.cpp:28-36`);
+1. **A burst lost on the server leg, host to joiner.** The Pod load sends a burst from the host to the joiner while
+   the joiner loads (`p2p_transport.h:67-70`). Only the relay leg has reasons to lose part of a burst:
+   - its socket uses default buffers on the server object's thread (`server.cpp:110-114`; `stun_server.cpp:28-36`);
    - each packet costs a scan of every `udpExt` entry ever recorded, with string building (`lbppc-shadnet.patch:107-119`);
    - send failures are ignored (`:132`).
 
@@ -192,8 +209,9 @@ lost while the Pod loaded already left a guest's world taking no input once (202
    counts.
 2. **Packets too large after the relay header.** The relay adds 11 bytes on both legs (`p2p_transport.cpp:349,370`).
    A packet that fits direct can need IP fragmentation when relayed, and fragments are lost more often. This fits if
-   the load-time messages are the largest. *Check:* "largest" on the relayed peer's sent and received lines above
-   1461 bytes (1472 − 11; with PPPoE, 1453).
+   the load-time messages are the largest. *Check:* "largest" on the relayed peer's sent and received lines. What
+   separates relay from direct is a size from 1462 to 1472 bytes (1454 to 1464 with PPPoE). Above that, direct
+   packets fragment too.
 3. **Packets that arrive but are dropped before the game.** A relayed packet carries `from` = the sender's `udpExt`
    (`p2p_transport.cpp:433-434`). If the game's socket is connected to another address of the peer, it is dropped as
    "other peer" (`:487-492`). The same goes for a per-peer key stored under that other address: the decode fails
@@ -228,7 +246,7 @@ lost while the Pod loaded already left a guest's world taking no input once (202
 |---|---|---|
 | S1 | **Lost: the one-sided switch.** The other side sends direct until a relayed packet arrives. As read, these are signaling packets only, because game data needs Established. | `p2p_transport.cpp:426-449`; `np_signaling_state.cpp:425-428`; `signaling_handler.cpp:1329-1332` |
 | S2 | **Lost: the sender's address changes.** After a switch in the middle of a session (R8), or for any relayed pair, `from` is the sender's `udpExt`. Where that differs from the address the game knows, packets are dropped as "other peer", or their decode fails silently because the key is looked up by address, or a P2P TCP connection gets an RST. | `p2p_transport.cpp:433-434,487-492,531-570`; `p2p_codec.cpp:69-75,157-161` |
-| S3 | **Lost: the destination is not known to the server.** A relay frame names the game's destination address. The server drops it silently unless both addresses equal the current `udpExt` entries. The destination can differ when it was learned from a direct packet, when ActivationAck replaced the IP but kept the old port, when it is a hairpin LAN address, or when the peer's NAT has since moved it (each STUN ping updates `udpExt`). | `p2p_transport.cpp:370-374`; `lbppc-shadnet.patch:109-121`; `signaling_handler.cpp:933-936,950-951,1106-1107,1159-1161`; `shadNet@75edbf0 src/stun_server.cpp:85-88` |
+| S3 | **Lost: the destination is not known to the server.** A relay frame names the game's destination address. The server drops it silently unless both addresses equal the current `udpExt` entries. The destination can differ when it was learned from a direct packet, when ActivationAck replaced the IP but kept the old port, when it is a hairpin LAN address, or when the peer's NAT has since moved it (each STUN ping updates `udpExt`). One condition was not checked: if LBP3 opens a P2P stream without giving a UDP port, the transport uses 3658 (`net_translate.cpp:231`) while run.py binds a random port, and such packets miss on both paths. | `p2p_transport.cpp:370-374`; `lbppc-shadnet.patch:109-121`; `signaling_handler.cpp:933-936,950-951,1106-1107,1159-1161`; `shadNet@75edbf0 src/stun_server.cpp:85-88` |
 | S4 | **Lost: a burst on the server leg** (section 8, item 1). | `shadNet@75edbf0 src/server.cpp:110-114`, `src/stun_server.cpp:28-36`; `lbppc-shadnet.patch:107-119,132` |
 | S5 | **Lost: the 11-byte header pushes a packet past the MTU** (section 8, item 2). | `p2p_transport.cpp:349,370` |
 | S6 | **Lost or wrapped: packets to an IP that is also the server's.** STUN pings to the server are wrapped too, and the server drops them (the destination is no player). This matters on a one-PC rig, where everything is 127.0.0.1. `udpExt` does not expire, so play continues but the STUN echo stops. | `p2p_transport.cpp:367-369`; `lbppc-shadnet.patch:120-121` |
