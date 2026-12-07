@@ -24,11 +24,13 @@ Upstream sources are pinned:
   of 16.
 - **The relay can't tell apart things on one IPv4 address.** shadNet, signaling and the transport's connections all
   key peers by address *and* port. Only the client's relay switch (`relayed_peers_`) and the per-peer traffic log
-  (`traffic_`) key by IPv4 alone. On one PC, the peer, the shadNet server and the game's own self-wake packets all
-  share 127.0.0.1. Once a rig game switches to the relay, its self-wake packets and its STUN pings are wrapped as
-  relay frames, and the server drops them. **That can hold a game on the rig for a reason the field never has.**
+  (`traffic_`) key by IPv4 alone. On a 127.0.0.1 rig, the peer, the shadNet server and the game's own self-wake
+  packets all share 127.0.0.1. Once a rig game switches to the relay, its self-wake packets (read from the code, not
+  yet seen in a log) and its STUN pings are wrapped as relay frames, and the server drops them. **That can hold a game
+  on the rig for a reason the field never has.**
   - **The fix is about 10 lines in `p2p_transport.cpp`:** never relay to the relay server's own endpoint or to this
     game's own port, and key the traffic log by address and port.
+  - **Using the LAN address instead keeps self-wake out of it,** but shadNet must then listen on the LAN.
 - **A firewall rule can't force one rig game onto the relay.** Both games are the same exe on the same address.
   - **Relay:** a per-game test switch, `LBPPC_TEST_RELAY_ONLY=1`, drops direct packets as a blocking router would.
   - **Loss:** wire the existing, unused `SetOutgoingLossForTesting` to `LBPPC_TEST_P2P_LOSS`.
@@ -65,8 +67,11 @@ Upstream sources are pinned:
   - That page says nothing about UDP through localhost forwarding.
   - WSL's one upside: the server's address would then differ from the games'. That avoids the collision in
     section 3c, but the code fix there is simpler and also covers self-wake.
-- **Line endings:** `core.autocrlf=true` is set system-wide here. The patches are LF, so a default clone fails
-  `git apply`. Clone with `-c core.autocrlf=false`.
+- **Line endings:** `core.autocrlf=true` is set system-wide here.
+  - The patches are LF in git but CRLF in this checkout's working tree (`git ls-files --eol`: `i/lf w/crlf`).
+  - The patch's line endings must match the shadNet clone's, or `git apply` fails.
+  - Clone shadNet with `-c core.autocrlf=false` (LF), and apply LF copies of the patches, taken from git with
+    `git show HEAD:server/linux/shadnet/patches/<name>`.
 - **The prebuilt release won't do.** The pre-release the Linux README downloads (2026-11-03) is gone: upstream
   deletes old pre-releases ([build.yml L285-L303](https://github.com/shadps4-emu/shadNet/blob/75edbf02b42ce70572f498147c999a52713be089/.github/workflows/build.yml#L285-L303)).
   The current one (2026-11-16, a53dad5) has a `shadnet-win64` zip, but no release has the relay
@@ -95,7 +100,7 @@ Upstream sources are pinned:
 | `UnsecuredPort` | `31313` | Plain TCP. There is no TLS listener in shadNet; TLS on play.lbppc.com is nginx in front (`server/linux/README.md:198-200`). |
 | `Host` | `127.0.0.1` | Upstream default. Nothing is exposed to the LAN, and nothing else on the network should reach the rig. |
 | `WebApiPort` | `31315` | run.py points `BB_SHADNET_WEBAPI` at `<host>:31315` (`run.py:502-503`). |
-| `Matching2MaxUsers` | `0` | No limit. A fresh account has Matching2 access `Normal` ([client_session.cpp L441-L462](https://github.com/shadps4-emu/shadNet/blob/75edbf02b42ce70572f498147c999a52713be089/src/client_session.cpp#L441-L462)). |
+| `Matching2MaxUsers` | `0` | No limit. A new account's Matching2 access is `Normal`: the column defaults to 0, which is `Normal` ([database.cpp L330](https://github.com/shadps4-emu/shadNet/blob/75edbf02b42ce70572f498147c999a52713be089/src/database.cpp#L330), [database.h L51-L54](https://github.com/shadps4-emu/shadNet/blob/75edbf02b42ce70572f498147c999a52713be089/src/database.h#L51-L54)). Only `Never` is refused ([client_session.cpp L441-L462](https://github.com/shadps4-emu/shadNet/blob/75edbf02b42ce70572f498147c999a52713be089/src/client_session.cpp#L441-L462)). |
 
 - **TLS stays off on the game side too.** Leave `BB_SHADNET_TLS` unset: the client uses TLS only when it is `1`
   (`gpu/bbnet/vendor/shadps4/shadnet/client.cpp:165-171`). The launcher sets it only for a `tls://` server
@@ -204,14 +209,24 @@ unnamed (`src/runtime_memory.c:326`).
 | **Relay switch, `relayed_peers_`** | **IPv4 only** | `p2p_transport.h:259-260`; set at `p2p_transport.cpp:181-184, 432`; used at `:367-369`; filled by `signaling_handler.cpp:1350, 1362-1365` through `net_p2p.cpp:310-314` |
 | **Per-peer traffic log, `traffic_`** | **IPv4 only** | `p2p_transport.h:273`, `p2p_transport.cpp:262-271, 292-293` |
 
-**On one PC, three things share 127.0.0.1 (or the LAN address).**
+**On a rig where the games reach shadNet at 127.0.0.1, three things share 127.0.0.1.**
 
 - **The peer.** shadNet sees each game at the address it sent from, so each game learns the other as `127.0.0.1:<its port>`.
 - **The shadNet server's UDP endpoint**, `127.0.0.1:31314`. It is the relay server and the STUN target
   (`np_matching2_mm.cpp:843-848, 879`).
-- **The game's own port.** LBP3 wakes its own threads by sending to `127.0.0.1:3658`. LBPPC redirects that to the
-  game's own P2P port (`src/runtime_extra.c:633-635, 743-749`). Those packets go through the P2P transport like any
-  datagram (`p2p_transport.cpp:667-687`).
+- **The game's own port.** LBP3 wakes its own threads by sending to `127.0.0.1:3658`. LBPPC keeps the address and
+  redirects the port to the game's own P2P port (`src/runtime_extra.c:633-635, 743-749`).
+  - **The wake goes through the game's P2P socket.** This is read from the code, not seen in a log: the redirect
+    can only deliver it that way. P2P sends have no loopback shortcut and go through `Transport::SendPacket`
+    (`guest_net.cpp:1255-1267`, `p2p_transport.cpp:667-687`). Bytes from a plain UDP socket would not decode as a
+    P2P datagram and would be dropped (`p2p_codec.cpp:98-102`).
+  - The first rig log's `Runtime: game socket (... type 6 ...)` and `Runtime: net send ... 127.0.0.1 port <own port> vport N`
+    lines confirm it (`src/runtime_extra.c:683-693`).
+
+**If the games reach shadNet at the LAN address instead,** the peer and the server share the LAN address, but the
+self-wake stays on 127.0.0.1. It is then never in `relayed_peers_`, and only the STUN and log problems below remain.
+The cost is that shadNet must listen on the LAN (`Host=0.0.0.0`). That exposes it to the network, and Windows may ask
+to allow `shadnet.exe` through the firewall.
 
 Trace it from the moment a rig game switches to the relay. That happens when nothing has come from the peer 4 s
 after the handshake started (`signaling_handler.cpp:42, 1346-1351, 1362-1365`).
@@ -245,8 +260,10 @@ after the handshake started (`signaling_handler.cpp:42, 1346-1351, 1362-1365`).
     peer (`p2p_transport.cpp:296-317`).
   - In the relayed run, the dropped STUN and self-wake frames count as the peer's "relayed" sends.
 
-**The minimal code change.** It changes nothing whenever the peer, the server and this PC have different
-addresses, which is every two-PC case.
+**The minimal code change.** The relay part changes nothing whenever the peer, the server and this PC have
+different addresses, which is every two-PC case. The log part changes the log lines' format everywhere.
+
+**The rig keeps 127.0.0.1, with this change.** Nothing then listens on the LAN, and the self-wake trap is gone.
 
 - **`Transport::SendPacket`** (`p2p_transport.cpp:367`): relay only when `to` is neither the relay server itself
   nor this transport's own port on loopback:
@@ -353,7 +370,9 @@ The folder names are suggestions under `D:\RE\lbp3\lbppc\coop`. Nothing here tou
    - `git -c core.autocrlf=false clone --recursive https://github.com/shadps4-emu/shadNet D:\RE\lbp3\lbppc\coop\shadnet-src`
    - `git -C <that> checkout 75edbf02b42ce70572f498147c999a52713be089`
    - `git -C <that> submodule update --init --recursive`
-   - `git -C <that> apply <repo>\server\linux\shadnet\patches\lbppc-shadnet.patch`
+   - `git -C <repo> show HEAD:server/linux/shadnet/patches/lbppc-shadnet.patch > coop\lbppc-shadnet.patch`
+     gives the LF copy (the working-tree file is CRLF here).
+   - `git -C <that> apply coop\lbppc-shadnet.patch`
 4. **Build**, in a Visual Studio 2026 x64 developer prompt:
    - `cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl -DCMAKE_PREFIX_PATH=D:\RE\lbp3\lbppc\coop\qt\6.10.0\msvc2022_64`
    - `cmake --build build`
@@ -410,10 +429,16 @@ The folder names are suggestions under `D:\RE\lbp3\lbppc\coop`. Nothing here tou
 
 ## LBPPC code changes the rig needs
 
-All are in `gpu/bbnet/vendor/shadps4`. None changes anything for two PCs unless a test switch is set.
+All are in `gpu/bbnet/vendor/shadps4`. These are proposals: none is written or built yet.
+
+- **Change 1 changes nothing for two PCs.** Their peer, server and own addresses differ.
+- **Change 2 changes the log lines' format everywhere.** A peer's line gains its port, and the server's STUN
+  traffic gets a line of its own.
+- **Changes 3 and 4 do nothing unless their switch is set.**
 
 1. **Don't relay to the relay server or to this game's own port** (`p2p_transport.cpp:367`, section 3c).
-   **Required**: without it the relayed run can stall on lost self-wake packets.
+   **Required on a 127.0.0.1 rig**: without it the relayed run can stall on lost self-wake packets. A LAN-address
+   rig avoids that without it (section 3c).
 2. **Key the per-peer traffic log by address and port** (`p2p_transport.h:273`, `p2p_transport.cpp:262-323`).
    **Needed to read the rig's logs.**
 3. **`LBPPC_TEST_RELAY_ONLY=1`:** drop direct inbound packets (`p2p_transport.cpp:238`). **Needed for the relayed run.**
@@ -427,6 +452,12 @@ Name 3 and 4 in run.py's `TEST_SWITCHES` (`run.py:35-38`) so the log header show
   VS 2026. Nobody has compiled LBPPC's patch with clang-cl.
 - **How often LBP3 sends its self-wake during play**, and what it holds while they're lost. A field log's
   `Online: peer 127.0.0.1` lines would show the rate. The fix above makes the question moot for the rig.
+- **Can LBP3's own code tell its self-wake from a peer on the same IP?**
+  - On a 127.0.0.1 rig, the game gets datagrams from `127.0.0.1:<own port>` (wake) and `127.0.0.1:<peer port>`.
+  - If LBP3 matches senders by address alone, it could take one for the other. That is a rig-only confusion, and
+    not one the transport can fix.
+  - The game's code wasn't read for this. The Ghidra kit can check it (static first). A LAN-address rig avoids the
+    question.
 - **The raw ping socket's port.** Does LBP3 bind it to a fixed port (`src/runtime_extra.c:729-737`)? If it does,
   the second game's bind fails with EADDRINUSE. Its pings are already unanswered there (`:702-703`), so probably
   harmless. The first rig log's `Runtime: net bind` lines will say.
