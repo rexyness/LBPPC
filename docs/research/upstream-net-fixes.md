@@ -38,7 +38,14 @@ What was compared:
     is not proven.
   - **Why before the rig:** on the co-op rig's local shadNet the answer comes back fastest, so the race is widest
     there. Port it before building the rig.
-- **Everything else** upstream changed in these paths is either a call LBP3 never makes or not about co-op.
+- **Two small shadNet web API fixes may bear on joining.** LBP3 makes its own web API calls, so its request bodies
+  reach shadNet's session and invitation routes.
+  - [PR 60](https://github.com/shadps4-emu/shadNet/pull/60): JSON bodies with a byte-order mark or trailing NULs or
+    whitespace are accepted.
+  - [`30caf9d`](https://github.com/shadps4-emu/shadNet/commit/30caf9d): an invitation's recipients may be numbers.
+
+  Whether LBP3's bodies hit either case is not known (see the shadNet table).
+- **Everything else** upstream changed is either never called by LBP3 or not about co-op.
 - **LBPPC is ahead of upstream on the signaling path.** Its own fixes are not upstream: the handshake timeout, replying
   to where a packet came from, the LAN address in STUN pings, and the relay. Since upstream left those files alone,
   nothing there would conflict.
@@ -74,7 +81,7 @@ Relevance means relevance to co-op: a world held after a load into the Pod, the 
 
 | Upstream | What it fixes | In LBPPC? | Relevance | Port cost |
 |---|---|---|---|---|
-| [PR 5679](https://github.com/shadps4-emu/shadPS4/pull/5679) ([`62dc5d40`](https://github.com/shadps4-emu/shadPS4/commit/62dc5d40), 9 Nov) "pause callbacks until function returns" | The matching2 request functions hold the event dispatcher (`DispatchHold`) until they return, so a guest callback never runs before the caller has its request ID. | **No.** LBPPC's dispatcher fires an answer as soon as shadNet's reply is in (`fire_at = now`), possibly before the game's call has returned. | **Possible, for joining.** LBP3 imports 11 of the guarded calls: CreateJoinRoom, JoinRoom, LeaveRoom, SearchRoom, SetRoomDataInternal and External, SetRoomMemberDataInternal, KickoutRoomMember, GetWorldInfoList, ContextStart and ContextStop. The race doesn't depend on direct or relay, so it doesn't explain the relayed side being held. It fits a join that never completes, if LBP3 drops an answer whose ID it hasn't stored yet (support tickets 49, 99); unproven. The race is widest with a local shadNet (the rig). | **Low.** 49 lines in `np_matching2.cpp` and `np_matching2_internal.cpp`/`.h`, which LBPPC hasn't changed. Applies cleanly. |
+| [PR 5679](https://github.com/shadps4-emu/shadPS4/pull/5679) ([`62dc5d40`](https://github.com/shadps4-emu/shadPS4/commit/62dc5d40), 9 Nov) "pause callbacks until function returns" | The matching2 request functions hold the event dispatcher (`DispatchHold`) until they return, so a guest callback never runs before the caller has its request ID. | **No.** LBPPC's dispatcher fires an answer as soon as shadNet's reply is in (`fire_at = now`), possibly before the game's call has returned. | **Possible, for joining.** LBP3 imports 11 of the guarded calls: CreateJoinRoom, JoinRoom, LeaveRoom, SearchRoom, SetRoomDataInternal and External, SetRoomMemberDataInternal, KickoutRoomMember, GetWorldInfoList, ContextStart and ContextStop. The race doesn't depend on direct or relay, so it doesn't explain the relayed side being held. It fits a join that never completes, if LBP3 drops an answer whose ID it hasn't stored yet (support tickets 49, 99); unproven. The race is widest with a local shadNet (the rig). | **Low.** 49 lines in `np_matching2.cpp` and `np_matching2_internal.cpp`/`.h`, which LBPPC hasn't changed. Applies cleanly (dry run, not built). Upstream left out `sceNpMatching2SignalingGetPingInfo`, which LBP3 calls. It queues its answer from inside the call (`np_matching2.cpp`, around line 1093), so give it the same one-line hold. |
 | [PR 5676](https://github.com/shadps4-emu/shadPS4/pull/5676) ([`20f91965`](https://github.com/shadps4-emu/shadPS4/commit/20f91965), 27 Nov) "fix for p2p broadcast" | A PS4 P2P broadcast header was read as a 2-byte port. It is now read as a 1-byte source vport and a 1-byte destination vport. Only broadcasts that can't be read are logged. | **No** (`p2p_codec.cpp` is as in 529ceb3). | **None between two LBPPC games.** shadPS4 never sends broadcast packets (its codec only encodes datagrams, streams and signaling), so only a real PS4 on the LAN would. Nothing shows that LBP3 sends them. Rig check: the warning "P2P broadcast packet received (layout assumed; ...)" (`net_p2p.cpp`) never appears. | **Low.** 10 lines in `p2p_codec.cpp`/`.h`, applies cleanly. Only if that warning shows up. |
 | [PR 5638](https://github.com/shadps4-emu/shadPS4/pull/5638) ([`98ef621d`](https://github.com/shadps4-emu/shadPS4/commit/98ef621d), 5 Nov) netctl: unregister callbacks, no repeated state events | `sceNetCtlUnregisterCallback` (and the NpToolkit version) work. `CheckCallback` calls a callback only when the state changed. | **Partly.** LBPPC's `sceNetCtlCheckCallback` already calls back only on a change (its sign-in-failure change), but `sceNetCtlUnregisterCallback` is still a stub. A callback LBP3 unregistered is still called when the sign-in state flips. | **None for co-op.** These are network up/down events at sign-in. LBP3 imports both calls. | **Low to medium.** One hunk each in `net_ctl_obj.cpp` and `netctl.cpp` conflicts with LBPPC's sign-in-failure change, so they merge by hand. |
 | [PR 5699](https://github.com/shadps4-emu/shadPS4/pull/5699) ([`b97bafa3`](https://github.com/shadps4-emu/shadPS4/commit/b97bafa3), 12 Nov) GetRoomMemberDataInternal | Returns only the INTERNAL_1 attribute, and uses the old event ID for games built with SDKs before 4.00 (for Minecraft). | No | **None.** LBP3 doesn't import `sceNpMatching2GetRoomMemberDataInternal`. | Skip. It would apply, but needs `common/elf_info.h` from the glue. |
@@ -103,7 +110,9 @@ HTTP/2 (PR 5375). None is about signaling, P2P or relaying.
 
 | Upstream | What it changes | In LBPPC? | Relevance | Port cost |
 |---|---|---|---|---|
-| [`5ec8b4c`](https://github.com/shadps4-emu/shadNet/commit/5ec8b4c) game custom data API ([PR 58](https://github.com/shadps4-emu/shadNet/pull/58)); [`2b74399`](https://github.com/shadps4-emu/shadNet/commit/2b74399) communication restriction endpoint ([PR 59](https://github.com/shadps4-emu/shadNet/pull/59)); [`0765348`](https://github.com/shadps4-emu/shadNet/commit/0765348) JSON request bodies ([PR 60](https://github.com/shadps4-emu/shadNet/pull/60)); [`30caf9d`](https://github.com/shadps4-emu/shadNet/commit/30caf9d) "ue4 fixes" (identity and session web API) | Web API routes | No | None | Not needed |
+| [`0765348`](https://github.com/shadps4-emu/shadNet/commit/0765348) "Parses a request body (or multipart part) as JSON" ([PR 60](https://github.com/shadps4-emu/shadNet/pull/60)), 12 Nov | Web API JSON bodies, including the invitation-request part of a session invitation, are parsed by `ParseJsonBody`. It drops a leading byte-order mark and trailing NULs or whitespace, which `QJsonDocument::fromJson` rejected ("Malformed ... JSON", 400). | No | **Possible, for joining; unverified.** LBP3 sends its own web API requests (`sceNpWebApiSendRequest`). If any of its bodies end in a NUL, LBPPC's server refuses them. Most joins work, so most bodies don't. Rig check: shadNet's log has no "Malformed" web API errors. | **Low.** An 18-line helper in `webapi_routes_common.h` and the `fromJson` calls it replaces. On LBPPC's patched server its `webapi_routes_session.cpp` hunks apply (with an offset). The identity and game custom data hunks don't, because those routes came in `30caf9d` and `5ec8b4c`; drop them. |
+| [`30caf9d`](https://github.com/shadps4-emu/shadNet/commit/30caf9d) "ue4 fixes", 9 Nov | A session invitation's `to` list may hold account IDs as JSON numbers. Before, a number was skipped, and an invitation with no recipient left was refused (400). It also adds identity routes. | No | **Unlikely.** shadPS4's own invitation code sends online IDs as strings. LBP3's own bodies were not seen. Rig check: shadNet's "invite resolve entry" lines. | **Low.** The session change is one line and applies. Leave out the identity routes and `version.cpp`. |
+| [`5ec8b4c`](https://github.com/shadps4-emu/shadNet/commit/5ec8b4c) game custom data API ([PR 58](https://github.com/shadps4-emu/shadNet/pull/58)); [`2b74399`](https://github.com/shadps4-emu/shadNet/commit/2b74399) communication restriction endpoint ([PR 59](https://github.com/shadps4-emu/shadNet/pull/59)) | New web API routes (game custom data moves the multipart parser into `webapi_multipart.h`) | No | None (LBP3 doesn't import the game custom data calls) | Not needed |
 | [`06195ee`](https://github.com/shadps4-emu/shadNet/commit/06195ee) profiles and avatars ([PR 61](https://github.com/shadps4-emu/shadNet/pull/61)); [`c676563`](https://github.com/shadps4-emu/shadNet/commit/c676563), [`1c64b8c`](https://github.com/shadps4-emu/shadNet/commit/1c64b8c), [`4193bf6`](https://github.com/shadps4-emu/shadNet/commit/4193bf6), [`93c1d44`](https://github.com/shadps4-emu/shadNet/commit/93c1d44), [`4d59e18`](https://github.com/shadps4-emu/shadNet/commit/4d59e18) site, member and stats API; [`b38cf17`](https://github.com/shadps4-emu/shadNet/commit/b38cf17), [`a53dad5`](https://github.com/shadps4-emu/shadNet/commit/a53dad5) versions | Website, profiles, stats | No | None | Not needed |
 
 - **No shadNet commit since `75edbf0`** touches `stun_server.*`, the matching commands, signaling, timeouts or packet
@@ -111,14 +120,16 @@ HTTP/2 (PR 5375). None is about signaling, P2P or relaying.
 - **LBPPC's patches on shadNet's `main`,** applied in README order:
   - `lbppc-shadnet.patch` (the relay) applies unchanged.
   - The random, tokens and accounts patches apply.
-  - `lbppc-shadnet-security.patch` has one rejected hunk in `admin_api.cpp`, where upstream added avatar endpoints.
+  - `lbppc-shadnet-security.patch` has one rejected hunk: its `#include "lbppc_names.h"` line at the top of
+    `admin_api.cpp`, whose context changed. It is a one-line fix by hand.
 
-  There is no network reason to move the server.
+  There is no network reason to move the server; the two web API fixes above can be taken alone.
 
 ## LBPPC's own changes that upstream lacks
 
-These come from `vendor-changes.diff` and the vendored tree. Upstream never changed these files after `529ceb3`, so they
-would carry over to a newer base as they are.
+These come from `vendor-changes.diff`. The list is not complete: the vendored signaling and P2P files also differ from
+`529ceb3` in places the diff doesn't record (`np_signaling_state.cpp`, for one), and those were not read here. Upstream
+never changed these files after `529ceb3`, so they would carry over to a newer base as they are.
 
 - **Handshake timeout:** timed from the first handshake (`handshake_start_us`). Upstream still times from the last
   resend, which moves with every resend, so it never gives up.
@@ -137,17 +148,26 @@ would carry over to a newer base as they are.
 - **The Bloodborne PC port:** the relay framing and notification 100 came with its 1.9.5 import. That port is now at
   1.9.8.8 (6 Dec 2026, [Supermedo/bloodborne_pc](https://github.com/Supermedo/bloodborne_pc)). Its network changes
   since 1.9.5 were not looked at.
+- **Matching2 stubs:** `sceNpMatching2GrantRoomOwner`, `JoinLobby`, `LeaveLobby` and `GetLobbyInfoList` are
+  imported by LBP3 and are stubs, in LBPPC and upstream alike. They return OK, give no request ID and never call back.
+  If LBP3 waits for one of those answers (for example when the host leaves and ownership should pass), it waits
+  forever. This may bear on "partner leaves seconds after joining".
 - **The relay's lookup:** for each relayed packet, LBPPC's relay scans the whole `udpExt` map to find both players.
   shadNet's docs say entries are never removed until a restart. That is cheap at today's player counts. If the relay
   delay (support ticket 112) points at the server, a lookup by address would remove it.
 
 ## What to bring over, ranked
 
-1. **[PR 5679](https://github.com/shadps4-emu/shadPS4/pull/5679)** (`DispatchHold`): on the `netcode` branch, before
-   the co-op rig. Small and clean, and it removes a race that the rig's local shadNet makes likely.
-2. **[PR 5638](https://github.com/shadps4-emu/shadPS4/pull/5638)** (netctl unregister): optional cleanup, merged by
+1. **[PR 5679](https://github.com/shadps4-emu/shadPS4/pull/5679)** (`DispatchHold`), plus the same hold in
+   `SignalingGetPingInfo`: on the `netcode` branch, before the co-op rig. Small and clean, and it removes a race that
+   the rig's local shadNet makes likely.
+2. **shadNet [PR 60](https://github.com/shadps4-emu/shadNet/pull/60)** (lenient JSON bodies), its common and session
+   hunks only, in LBPPC's shadNet patch. Cheap insurance for joining. Take it now, or once the rig's shadNet log shows a "Malformed" web API
+   error. [`30caf9d`](https://github.com/shadps4-emu/shadNet/commit/30caf9d) (numeric recipients) only if an "invite
+   resolve entry" line shows a number.
+3. **[PR 5638](https://github.com/shadps4-emu/shadPS4/pull/5638)** (netctl unregister): optional cleanup, merged by
    hand. Not co-op.
-3. **[PR 5676](https://github.com/shadps4-emu/shadPS4/pull/5676)** (broadcast layout): only if the "P2P broadcast
+4. **[PR 5676](https://github.com/shadps4-emu/shadPS4/pull/5676)** (broadcast layout): only if the "P2P broadcast
    packet received" warning ever appears in a log.
-4. **The rest:** skip. Nothing upstream addresses the held world, the relay switch or relay delay; those stay LBPPC's
+5. **The rest:** skip. Nothing upstream addresses the held world, the relay switch or relay delay; those stay LBPPC's
    own work.
