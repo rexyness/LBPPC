@@ -1722,7 +1722,20 @@ static void fluid_a_zero_install(void) {
     memcpy(image+SITE,zero,sizeof(zero));
     printf("Fluid a zero: on\n");
 }
+/* lbppc: the length of a spoken mp3 line (LBP2's stories; LBP3's own lines have theirs in a table) is read when the game's
+ * sound update (0x3df120) finds its stream ready. When FMOD was faster and the stream already plays (open state 6), the
+ * game skips that, the length stays 0, and the magic mouth's bubble closes and cuts the line after about a second. That
+ * case now goes on to the ready case's read (0x3e01cc). LBPPC_LINE_LENGTH=0: as the game has it. */
+static void line_length_install(void) {
+    const char *spec=getenv("LBPPC_LINE_LENGTH");
+    if (spec && spec[0]=='0') return;
+    static const unsigned char before[]={0x48,0x8b,0x9d,0x90,0xfe,0xff,0xff}; /* mov rbx,[rbp-0x170] (the read does it too) */
+    static const unsigned char after[]={0xeb,0x25,0x90,0x90,0x90,0x90,0x90};  /* jmp 0x3e01cc */
+    if (memcmp(image+0x3e01a5,before,sizeof(before))) { fputs("Line length: unexpected game code, not applied\n",stderr); return; }
+    memcpy(image+0x3e01a5,after,sizeof(after));
+}
 static void guards_install(void) {
+    line_length_install();
     spu_nan_guard_install();
     wind_zero_stores_install();
     fluid_a_zero_install();
@@ -1773,6 +1786,55 @@ static void translate_trace_note(int32_t key, LONG64 now) {
     }
     pthread_mutex_unlock(&translate_trace_lock);
 }
+/* LittleBigPlanet and LittleBigPlanet 2 in the Play menu (scripts/story_menu.py). LBP3 keeps three tables of story slots
+ * (0x119a540 LBP1, 0x119a558 its Game of the Year levels, 0x119a570 LBP2), code that searches them by slot, and the searches
+ * that list them (0x5a3880 LBP1, 0x5a3a20 LBP2), but nothing that fills them: they stay empty. The slot lists are still
+ * in its data. The first press of either button loads them, the way the game loads its adventures (0x4cacf0). The press
+ * asks Translate for STORY_ACTION + n; the call it then makes for the DLC levels' list (0x81caa1) gets story n's. */
+enum { STORY_LABEL=0x4C425430, STORY_ACTION=0x4C425530 };
+static int story_wanted;
+static ABI uint64_t (*story_dlc_list)(void);
+static int story_buttons, story_open; /* LBPPC_OLD_STORIES isn't 0; the lists are loaded */
+static int stories_load(void) {
+    static const struct { uint32_t table, guid; const char *name; } list[]={
+        {0x119a540,0x53e8,"LittleBigPlanet"}, {0x119a558,0x124cc,"Game of the Year"}, {0x119a570,0x162ec,"LittleBigPlanet 2"}
+    };
+    enum { SLOT_LIST=29, SLOT_SIZE=0x220, SLOT_LOCKED=0x178 };
+    ABI void (*scope)(uint32_t *,uint32_t)=(ABI void (*)(uint32_t *,uint32_t))(uintptr_t)(image+0xf260);
+    ABI void (*scope_end)(uint32_t *)=(ABI void (*)(uint32_t *))(uintptr_t)(image+0xf290);
+    ABI void (*params)(uint32_t *,uint32_t)=(ABI void (*)(uint32_t *,uint32_t))(uintptr_t)(image+0x23a400);
+    ABI void (*find)(uint64_t *,const uint32_t *,const uint32_t *,uint32_t)=
+        (ABI void (*)(uint64_t *,const uint32_t *,const uint32_t *,uint32_t))(uintptr_t)(image+0x2373e0);
+    ABI uint8_t (*wait)(uint64_t *,int,int)=(ABI uint8_t (*)(uint64_t *,int,int))(uintptr_t)(image+0x236550);
+    int good=1;
+    for (size_t i=0;i<sizeof(list)/sizeof(*list);++i) {
+        uint64_t resource=0;
+        memcpy(&resource,image+list[i].table,8);
+        if (resource) continue;
+        uint32_t what[7]={list[i].guid,0,0,0,0,0,0x80000000u|SLOT_LIST}, how[4], saved[2];
+        scope(saved,3);
+        params(how,0x4000);
+        find(&resource,what,how,0xffffffffu);
+        const int loaded=resource && wait(&resource,1,1) && (*(uint8_t *)(uintptr_t)(resource+0x45)&0xfe)==4;
+        scope_end(saved);
+        if (!loaded) { printf("Stories: %s's list did not load\n",list[i].name); good=0; continue; }
+        uint8_t *slots=*(uint8_t **)(uintptr_t)(resource+0x48);
+        const uint32_t count=*(uint32_t *)(uintptr_t)(resource+0x50);
+        /* Open from the start: the games' own way to the first level (the Pod, the introduction) isn't in LBP3. */
+        for (uint32_t n=0;n<count;++n) slots[(size_t)n*SLOT_SIZE+SLOT_LOCKED]=0;
+        memcpy(image+list[i].table,&resource,8); /* the reference find took is the table's */
+        printf("Stories: %s, %u entries\n",list[i].name,count);
+    }
+    fflush(stdout);
+    story_open=1;
+    return good;
+}
+static ABI uint64_t story_list(void) {
+    const int story=story_wanted;
+    story_wanted=0;
+    if (!story || !stories_load()) return story_dlc_list();
+    return ((ABI uint64_t (*)(void))(uintptr_t)(image+(story==1 ? 0x5a3880 : 0x5a3a20)))();
+}
 static ABI const uint16_t *quit_menu_translate(int32_t key) {
     static const uint16_t label[]=u"Quit Game", confirm[]=u"Press again to quit", empty[]=u"";
     const LONG64 now=(LONG64)GetTickCount64();
@@ -1790,6 +1852,11 @@ static ABI const uint16_t *quit_menu_translate(int32_t key) {
         if (!InterlockedExchange(&shown,1)) { puts("Quit Game: shown in the pause menu"); fflush(stdout); }
         return quit_armed_until>now ? confirm : label;
     }
+    if (key==STORY_LABEL+1) return u"LittleBigPlanet";
+    if (key==STORY_LABEL+2) return u"LittleBigPlanet 2";
+    /* The bubble "More Stories" is now beside these two as well: without "Purchased a new adventure? Play it here!" */
+    if ((uint32_t)key==0xf0427cc6 && story_buttons) return empty;
+    if (key==STORY_ACTION+1 || key==STORY_ACTION+2) { story_wanted=key-STORY_ACTION; return empty; }
     if (key!=QUIT_ACTION) return quit_menu_lookup(key);
     if (quit_armed_until<=now) {
         quit_armed_until=now+3000;
@@ -1819,6 +1886,85 @@ static void quit_menu_install(void) {
     quit_menu_lookup=(ABI const uint16_t *(*)(int32_t))(uintptr_t)(image+lookup);
     rel=(int32_t)((intptr_t)s-(intptr_t)(image+site+5));
     memcpy(image+site+1,&rel,4);
+}
+/* The worlds in a list of stories come sorted by number; LBP1's numbers aren't its story's order. ids: SlotIDs (type,
+ * number), their count after the pointer. LBP1's introduction is left out: its narrator and videos aren't in LBP3, and its
+ * copy there ends as it loads. */
+static ABI void (*story_slots)(void *,uint64_t *);
+static ABI void story_slots_ordered(void *slots, uint64_t *ids) {
+    enum { LEVEL=0, GROUP=4, INTRODUCTION=42883 };
+    static const uint8_t order[]={5,7,13,2,4,11,8,10}; /* Gardens, Savannah, Wedding, Canyons, Metropolis, Islands, Temples, Wilderness */
+    uint32_t (*id)[2]=(uint32_t (*)[2])(uintptr_t)ids[0];
+    uint32_t count=*(uint32_t *)(ids+1), at=0;
+    for (uint32_t i=0;i<count;++i)
+        if (id[i][0]==LEVEL && id[i][1]==INTRODUCTION) {
+            memmove(id+i,id+i+1,(--count-i)*sizeof(*id));
+            *(uint32_t *)(ids+1)=count;
+            break;
+        }
+    for (size_t o=0;o<sizeof(order);++o)
+        for (uint32_t i=at;i<count;++i)
+            if (id[i][0]==GROUP && id[i][1]==order[o]) {
+                memmove(id+at+1,id+at,(i-at)*sizeof(*id));
+                id[at][0]=GROUP; id[at++][1]=order[o];
+                break;
+            }
+    story_slots(slots,ids);
+}
+/* LBP1's lists take their slots from its own table only: here also from the one of its Game of the Year edition, 18 levels by
+ * players in a world of their own. */
+static ABI void (*story_table)(void *,uint64_t,uint32_t);
+static ABI void story_tables(void *list, uint64_t lbp1, uint32_t flags) {
+    uint64_t game_of_the_year;
+    memcpy(&game_of_the_year,image+0x119a558,8);
+    story_table(list,lbp1,flags);
+    story_table(list,game_of_the_year,flags);
+}
+static int story_call(uint64_t site, uint64_t original, uint64_t target) {
+    int32_t rel;
+    memcpy(&rel,image+site+1,4);
+    unsigned char *s=image[site]==0xe8 && site+5+(int64_t)rel==original ? near_image_alloc() : NULL;
+    if (!s) return 0;
+    s[0]=0xff; s[1]=0x25; memset(s+2,0,4); memcpy(s+6,&target,8); /* jmp [rip+0] to target */
+    rel=(int32_t)((intptr_t)s-(intptr_t)(image+site+5));
+    memcpy(image+site+1,&rel,4);
+    return 1;
+}
+/* Final Test and King Klong name a line of speech LBP3 doesn't have, and a level fails to load when a sound it names
+ * does: with the stories open, such a sound is only silent. */
+static ABI void (*story_resource_state)(uint64_t,uint32_t);
+static ABI void story_resource_failed(uint64_t resource, uint32_t error) {
+    enum { LOADED=4, FILE_NAME=10 };
+    if (story_open && *(uint8_t *)(uintptr_t)(resource+0x44)==FILE_NAME) {
+        printf("Stories: sound %u isn't in the game (%u), left silent\n",*(uint32_t *)(uintptr_t)(resource+0x24),error);
+        fflush(stdout);
+        error=LOADED;
+    }
+    story_resource_state(resource,error);
+}
+/* The narrator of LBP2's introduction (Audio.RequestVoiceOver): LBP3 looks for VO/english/<line> in its own sound project,
+ * and these are in LBP2's (main). 0x3f4f80 takes the project's name, as the Move pack's request does. Only these: LBP3's
+ * Pod asks for LBP2's Pod lines too, which it never played. */
+static ABI uint64_t story_voice(const char *line,uint32_t interrupt,uint32_t again) {
+    if (!strcmp(line,"pod_level_zero") || !strcmp(line,"pod_level_zero_alt"))
+        return ((ABI uint64_t (*)(const char *,uint32_t,const char *,uint32_t,uint32_t))(uintptr_t)(image+0x3f4f80))(
+            line,interrupt&0xff,"main",again&0xff,0);
+    return ((ABI uint64_t (*)(const char *,uint32_t,uint32_t))(uintptr_t)(image+0x962f60))(line,interrupt,again);
+}
+static void stories_install(void) {
+    const char *on=getenv("LBPPC_OLD_STORIES");
+    if (on && on[0]=='0') return;
+    story_buttons=1;
+    story_table=(ABI void (*)(void *,uint64_t,uint32_t))(uintptr_t)(image+0x54ed20);
+    story_resource_state=(ABI void (*)(uint64_t,uint32_t))(uintptr_t)(image+0x235510);
+    story_dlc_list=(ABI uint64_t (*)(void))(uintptr_t)(image+0x5a5720);
+    story_slots=(ABI void (*)(void *,uint64_t *))(uintptr_t)(image+0x54f580);
+    if (!story_call(0x81caa1,0x5a5720,(uint64_t)(uintptr_t)story_list) ||
+        !story_call(0x54fded,0x54f580,(uint64_t)(uintptr_t)story_slots_ordered) ||
+        !story_call(0x54fcd6,0x54ed20,(uint64_t)(uintptr_t)story_tables) ||
+        !story_call(0x235e7f,0x235510,(uint64_t)(uintptr_t)story_resource_failed) ||
+        !story_call(0x855dcc,0x962f60,(uint64_t)(uintptr_t)story_voice))
+        fputs("Stories: not available (unexpected game code, or no memory near the image)\n",stderr);
 }
 /* lbppc (diagnostics, online): the friends the pause menu's Friends page lists (PartyManagement.GatherFriendData): the
  * game's friend array, 0x184-byte entries at [[0x130d5b8+0x38]+0x70], their count at +0x78. An entry is listed unless
@@ -3881,6 +4027,7 @@ int main(int argc, char **argv) {
     language_install();
     voice_fallback_install();
     quit_menu_install();
+    stories_install();
     friend_log_install();
     net_log_install();
     frame_skip_install();

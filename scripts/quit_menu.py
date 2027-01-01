@@ -130,7 +130,9 @@ def script_of(body):
     r.string(); r.resource(); r.i16()
     types = r.rows(lambda: (r.u8(), r.u8(), r.u8(), r.u8(), r.resource(), r.uleb()))
     r.rows(lambda: (r.uleb(), r.uleb()))                                      # field references
+    calls_at = r.at
     function_refs = r.rows(lambda: (r.uleb(), r.uleb()))
+    calls_end = r.at
     r.rows(lambda: (r.i16(), r.uleb(), r.uleb()))                             # fields
     r.rows(lambda: (r.i16(), r.uleb(), r.uleb(), r.uleb(), r.uleb()))         # properties
 
@@ -150,6 +152,7 @@ def script_of(body):
     r.at += 2 * count
     lines_end = r.at
     r.rows(lambda: (r.i16(), r.uleb(), r.uleb(), r.uleb()))                   # locals
+    names_at = r.at
     offsets = r.vector()
     size = r.uleb()
     pool = body[r.at:r.at + size]
@@ -159,6 +162,8 @@ def script_of(body):
         'code': code, 'code_start': code_start, 'lines': lines, 'lines_end': lines_end,
         'functions': [{'name': names[n], 'ranges': rg, 'ranges_at': at} for n, rg, at in functions],
         'call_names': [f'{type_name(t)}.{names[n]}' for t, n in function_refs],
+        'calls': function_refs, 'calls_at': calls_at, 'calls_end': calls_end,
+        'names_at': names_at, 'name_offsets': offsets, 'names': pool, 'names_end': r.at + size,
     }
 
 
@@ -225,16 +230,34 @@ def pause_edit(body, pc_settings=True):
         return f'{FUNCTION} is not the one this was made for'
     quit_code[44] = high(quit_code[6], 1)  # Quit Game's RETURN: on into PC Settings
     pc[44] = original[44]                  # PC Settings ends the function with the original RETURN
-    new = quit_code + pc
+    return run_instead(body, s, function, quit_code + pc) or 'the script has no room for the button'
+
+
+def add_call(body, like, name):
+    """The script's body with one more function a CALL can name, in the type of the one called `like`: its index is the
+    number of calls the script had."""
+    s = script_of(body)
+    calls = s['calls'] + [(s['calls'][s['call_names'].index(like)][0], len(s['name_offsets']))]
+    offsets, names = s['name_offsets'] + [len(s['names'])], s['names'] + name.encode() + b'\0'
+    width = (offsets[-1].bit_length() + 7) // 8
+    planes = b''.join(bytes((o >> (8 * byte)) & 0xff for o in offsets) for byte in range(width))
+    return body[:s['calls_at']] + uleb(len(calls)) + b''.join(uleb(t) + uleb(n) for t, n in calls) + \
+        body[s['calls_end']:s['names_at']] + uleb(len(offsets)) + bytes([width]) + planes + \
+        uleb(len(names)) + names + body[s['names_end']:]
+
+
+def run_instead(body, s, function, new):
+    """The script's body (s: script_of(body)) with function running new, added after the script's own code; None when it
+    doesn't fit. New code past the function's length shows the function's first line number."""
     new_begin = len(s['code'])
     if new_begin + len(new) >= 0x10000:
-        return 'the script has no room for the button'
+        return None
     line_begin, line_count = function['ranges'][2]
     lines = s['lines'][line_begin:line_begin + line_count]
     first = lines[0] if lines else b'\0\0'
-    lines = (lines + [first] * (count - len(lines)))[:count]
+    lines = (lines + [first] * (len(new) - len(lines)))[:len(new)]
     code = s['code'] + new
-    all_lines = s['lines'] + lines + lines
+    all_lines = s['lines'] + lines
     out = bytearray(body[:s['code_start']])
     out += uleb(len(code)) + b''.join(uleb(c) for c in code)
     out += uleb(len(all_lines)) + b''.join(all_lines)
@@ -552,8 +575,9 @@ SETTINGS_PATH = b'gamedata/scripts/modaloverlaystatesettings.ff'
 
 
 def load_script(game, guid_map, entries, path, sha1=None):
-    """A script of patch_001.farc: where its size and hash sit in the guid map, its resource and its
-    decompressed body. sha1: the version it must be (None: the map's). A str when it can't be read."""
+    """A script (or level) of patch_001.farc, or of another .farc when not there: where its size and hash sit in
+    the guid map, its resource and its decompressed body. sha1: the version it must be (None: the map's). A str
+    when it can't be read."""
     at = guid_map.find(struct.pack('>H', len(path)) + path)
     fields = at + 2 + len(path) + 4  # the date, then the size and hash
     if at < 0:
@@ -561,16 +585,19 @@ def load_script(game, guid_map, entries, path, sha1=None):
     listed = guid_map[fields + 4:fields + 24]
     if sha1 is not None and listed != sha1:
         return 'not the 1.28 one'
-    found = [e for e in entries if e[:20] == listed]
+    farc, found = FARC, [e for e in entries if e[:20] == listed]
+    for name in FARCS:
+        if not found and (game / name).is_file():
+            farc, found = name, [e for e in farc_table(game / name)[2] if e[:20] == listed]
     if not found:
-        return f'not in {FARC}'
+        return 'not in the .farc files'
     offset, size = struct.unpack('>II', found[0][20:])
-    with open(game / FARC, 'rb') as f:
+    with open(game / farc, 'rb') as f:
         f.seek(offset)
         resource = f.read(size)
     if hashlib.sha1(resource).digest() != listed:
-        return f'its copy in {FARC} does not match its hash'
-    # Header: FSHb, revision, dependency table offset, branch (4), compression flags, compressed, chunks.
+        return f'its copy in {farc} does not match its hash'
+    # Header: FSHb (LVLb), revision, dependency table offset, branch (4), compression flags, compressed, chunks.
     count, = struct.unpack_from('>H', resource, 20)
     sizes = [struct.unpack_from('>HH', resource, 22 + 4 * i) for i in range(count)]
     data, body = 22 + 4 * count, b''
@@ -605,6 +632,52 @@ def settings_edit(body, shape=1):
     return new if new else f'{settings_menu.FUNCTION} is not the one this was made for'
 
 
+def stories_edit(body):
+    """LittleBigPlanet and LittleBigPlanet 2 in the Play menu (story_menu.py), or a str why not."""
+    import story_menu
+    return changed(body, story_menu.FUNCTION, story_menu.menu_code)
+
+
+def worlds_edit(body):
+    """A world of theirs opens from their list (story_menu.py), or a str why not."""
+    import story_menu
+    for like, name in story_menu.CALLS:
+        if like not in script_of(body)['call_names']:
+            return f'{story_menu.LIST_FUNCTION} is not the one this was made for'
+        body = add_call(body, like, name)
+    return changed(body, story_menu.LIST_FUNCTION, story_menu.list_code)
+
+
+def lbp2_introduction_edit(body):
+    """LBP2's introduction from its start, without its makers' notes (story_menu.py), or a str why not."""
+    import story_menu
+    for saved, wanted in story_menu.LBP2_INTRODUCTION:
+        if body.count(saved) != 1:
+            return 'the level is not the one this was made for'
+        body = body.replace(saved, wanted)
+    return body
+
+
+def voice_edit(body):
+    """LBP2's spoken lines on a sequencer play to their end (story_menu.py), or a str why not."""
+    import story_menu
+    body = changed(body, story_menu.STOP, story_menu.stop_code)
+    return body if isinstance(body, str) else changed(body, story_menu.UPDATE, story_menu.update_code)
+
+
+def changed(body, name, change):
+    """The script's body with function `name` running change(its code, the script's call names), or a str why not."""
+    s = script_of(body)
+    function = next((f for f in s['functions'] if f['name'] == name), None)
+    new = None
+    if function:
+        begin, count = function['ranges'][1]
+        new = change(s['code'][begin:begin + count], s['call_names'])
+    if new is None:
+        return f'{name} is not the one this was made for'
+    return run_instead(body, s, function, new) or 'the script has no room for it'
+
+
 def script_edits(game, guid_map, settings='pause'):
     """Quit Game in the pause menu and the PC Settings button (settings: 'pause' after Quit Game in the pause menu, the
     default; 'settings' in the Settings screen under its "PC" heading, 'settings-button' there without it; None / ''
@@ -619,6 +692,13 @@ def script_edits(game, guid_map, settings='pause'):
     if settings in ('settings', 'settings-button'):
         shape = 2 if settings == 'settings-button' else 1
         jobs.append(('PC settings', SETTINGS_PATH, None, lambda body: settings_edit(body, shape)))
+    import os
+    if os.environ.get('LBPPC_OLD_STORIES', '1') != '0':
+        import story_menu
+        jobs.append(('LBP1 and LBP2 stories', story_menu.SCRIPT_PATH, None, stories_edit))
+        jobs.append(('LBP1 and LBP2 worlds', story_menu.LIST_PATH, None, worlds_edit))
+        jobs.append(('LBP2 introduction', story_menu.LBP2_INTRODUCTION_PATH, None, lbp2_introduction_edit))
+        jobs.append(('LBP2 spoken lines', story_menu.VOICE_PATH, None, voice_edit))
     for name, path, sha1, change in jobs:
         try:
             loaded = load_script(game, guid_map, entries, path, sha1)
@@ -631,7 +711,10 @@ def script_edits(game, guid_map, settings='pause'):
         fields, resource, _ = loaded
         new = repack(resource, body)
         edits.append((fields, new))
-        where = 'the pause menu' if path == SCRIPT_PATH else \
+        where = 'the pause menu' if path == SCRIPT_PATH else 'the Play menu' if change is stories_edit else \
+            'the level lists' if change is worlds_edit else \
+            'LBP2\'s first world' if change is lbp2_introduction_edit else \
+            'the magic mouths' if change is voice_edit else \
             'the Settings screen' + (' (button without heading)' if settings == 'settings-button' else '')
         print(f'{name}: added to {where} (script {hashlib.sha1(new).hexdigest()[:12]}, {len(new):,} bytes)')
     if not edits:
